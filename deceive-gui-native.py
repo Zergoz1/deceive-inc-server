@@ -14,6 +14,13 @@ BASE = "http://127.0.0.1:8765"
 BG, CARD, LINE, TXT, MUT = "#0b0e14", "#141a26", "#26314a", "#e8ecf4", "#8b96b0"
 ACC, ACC2, OK, BAD, CYAN = "#ffb347", "#ff7847", "#3ddc84", "#ff5470", "#4dd8ff"
 
+# Flatpak/XWayland ignores host display scaling, rendering ~2.2x small.
+# Scale fonts up only inside Flatpak; host/AppImage stays normal.
+FONT_SCALE = 2.2 if os.environ.get("FLATPAK_ID") else 1.0
+def F(size, bold=False):
+    return ("DejaVu Sans", -round(size * 1.55 * FONT_SCALE),
+            "bold" if bold else "normal")
+
 def api(path, data=None):
     try:
         if data is None:
