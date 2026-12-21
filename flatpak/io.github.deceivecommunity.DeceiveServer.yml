@@ -7,6 +7,9 @@ runtime: org.freedesktop.Platform
 runtime-version: '24.08'
 sdk: org.freedesktop.Sdk
 command: deceive-gui-native
+build-options:
+  strip: false
+  no-debuginfo: true
 finish-args:
   # Display - Tkinter is X11-only, needs a real X11 socket (XWayland)
   - --socket=x11
