@@ -215,6 +215,9 @@ class App(tk.Tk):
             self.after(600, self.refresh)
 
     def clear_console(self):
+        # Clear backend job history too, else refresh repopulates it
+        threading.Thread(target=lambda: api("/api/clear_console", {}),
+                         daemon=True).start()
         for w in (getattr(self, "job", None), getattr(self, "log", None)):
             if w is not None:
                 w.delete("1.0", "end")

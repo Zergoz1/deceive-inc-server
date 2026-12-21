@@ -374,7 +374,12 @@ class Handler(BaseHTTPRequestHandler):
         action = self.path.replace("/api/", "")
         s = read_settings()
 
-        if action == "start":
+        if action == "clear_console":
+            with JOB_LOCK:
+                for _j in JOBS.values():
+                    _j["output"] = []
+            ok = True
+        elif action == "start":
             ok = run_job("server", script_cmd("start"))
         elif action == "stop":
             ok = run_job("server", script_cmd("stop"))
