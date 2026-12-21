@@ -1,0 +1,68 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version tag (e.g. v1)"
+        required: true
+        default: "v1"
+permissions:
+  contents: write
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder python3-pil
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+      - name: Build Flatpak + AppImage + zip
+        run: sh build-all.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build exe
+        shell: cmd
+        run: |
+          cd windows
+          python -m pip install --upgrade pyinstaller
+          python -m PyInstaller --onefile --windowed --name DeceiveIncServer deceive-windows.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: windows/dist/DeceiveIncServer.exe
+  release:
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.version }}
+          name: Deceive Inc. Server ${{ inputs.version }}
+          body: |
+            Host your own Deceive Inc. community server (Solo/Duo/Trio, bots on/off).
+            PS5/console players can join via crossplay.
+
+            **Downloads**
+            - Windows: `DeceiveIncServer.exe` (SmartScreen: More info -> Run anyway)
+            - Linux Flatpak: `DeceiveServer.flatpak` (`flatpak install DeceiveServer.flatpak`)
+            - Linux AppImage: `Deceive-Inc-Server-x86_64.AppImage`
+            - Everything + scripts: `deceive-inc-server-complete.zip`
+
+            Empty password = unlocked server. 9999 ping? VPN off, forward UDP 7777+7778.
+          files: assets/*
