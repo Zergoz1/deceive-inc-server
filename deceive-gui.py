@@ -426,8 +426,10 @@ class Handler(BaseHTTPRequestHandler):
         elif action == "uninstall":
             if data.get("confirm") != "yes":
                 return self.send_json({"ok": False, "error": "type yes"})
-            ok = run_job("uninstall",
-                         ["sh", "-c", f"printf '8\\nyes\\n\\n0\\n' | sh {SCRIPT}"])
+            _cmd = ["sh", "-c", f"printf '8\\nyes\\n\\n0\\n' | sh {SCRIPT}"]
+            if os.environ.get("FLATPAK_ID"):
+                _cmd = ["flatpak-spawn", "--host", f"--directory={HERE}"] + _cmd
+            ok = run_job("uninstall", _cmd)
         else:
             return self.send_json({"ok": False, "error": "unknown action"}, 404)
         self.send_json({"ok": bool(ok)})
