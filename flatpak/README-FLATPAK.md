@@ -41,3 +41,9 @@ no firewall/IP manipulation, renamed, etc.).
 **Recommendation:** AppImage for sharing (works everywhere,
 self-integrates into the launcher, no sandbox fighting),
 Flatpak bundle if you personally prefer Flatpak on your machines.
+
+## Runtime version note
+Pinned to Freedesktop 24.08 because 25.08 removed Tkinter from the
+runtime (ModuleNotFoundError: tkinter). 24.08 is end-of-life but
+works. Long-term fixes: bundle Tcl/Tk + _tkinter in the manifest,
+or switch the Flatpak entry point to the web panel.
