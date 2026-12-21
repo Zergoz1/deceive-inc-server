@@ -11,7 +11,7 @@ flatpak install --user -y flathub \
     org.freedesktop.Platform//24.08 \
     org.freedesktop.Sdk//24.08
 # Build into a local repo, then export one .flatpak file
-flatpak-builder --repo=repo --force-clean \
+flatpak-builder --user --repo=repo --force-clean \
     --install-deps-from=flathub \
     build-dir io.github.deceivecommunity.DeceiveServer.yml
 flatpak build-bundle repo DeceiveServer.flatpak \
