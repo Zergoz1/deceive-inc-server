@@ -20,9 +20,6 @@ finish-args:
   # WARNING: this effectively escapes the sandbox. Flathub reviewers
   # will almost certainly reject this permission - see README-FLATPAK.md.
   - --talk-name=org.freedesktop.Flatpak
-  # Match host display scaling (~2.2x) that XWayland otherwise ignores
-  - --env=XFT_DPI=211
-  - --env=GDK_DPI_SCALE=2.2
 modules:
   - name: deceive-server-panel
     buildsystem: simple

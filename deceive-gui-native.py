@@ -17,8 +17,12 @@ ACC, ACC2, OK, BAD, CYAN = "#ffb347", "#ff7847", "#3ddc84", "#ff5470", "#4dd8ff"
 # Flatpak/XWayland ignores host display scaling, rendering ~2.2x small.
 # Scale fonts up only inside Flatpak; host/AppImage stays normal.
 IN_FLATPAK = bool(os.environ.get("FLATPAK_ID"))
+# Universal UI scale: derived from screen width at startup (see App),
+# identical on host, AppImage and Flatpak, any display scaling.
+UI_SCALE = 1.0
 def F(size, bold=False):
-    return ("DejaVu Sans", size, "bold" if bold else "normal")
+    return ("DejaVu Sans", -round(size * 2.0 * UI_SCALE),
+            "bold" if bold else "normal")
 
 def api(path, data=None):
     try:
@@ -48,13 +52,13 @@ def ensure_backend():
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        # Flatpak/XWayland ignores host display scaling (~2.2x on the
-        # reference machine), rendering everything tiny. Match it.
-        if IN_FLATPAK:
-            try:
-                self.tk.call("tk", "scaling", 2.2)
-            except Exception:
-                pass
+        # Universal scale from screen width: 1920px wide = 1.0,
+        # clamped so small/large displays stay sane.
+        global UI_SCALE
+        try:
+            UI_SCALE = min(1.6, max(0.75, self.winfo_screenwidth() / 1920))
+        except Exception:
+            UI_SCALE = 1.0
         self.title("Deceive Inc. Server - Control Panel")
         # Window/taskbar icon (matches launcher icon)
         try:
