@@ -182,6 +182,7 @@ def set_config(key, value):
 
 # ---------------- background jobs ----------------
 JOBS = {}
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 JOB_LOCK = threading.Lock()
 
 def run_job(name, cmd, stdin_data=None):
@@ -202,7 +203,7 @@ def run_job(name, cmd, stdin_data=None):
                     pass
             for line in p.stdout:
                 with JOB_LOCK:
-                    JOBS[name]["output"].append(line.rstrip())
+                    JOBS[name]["output"].append(ANSI_RE.sub("", line).rstrip())
                     JOBS[name]["output"] = JOBS[name]["output"][-300:]
             p.wait()
             with JOB_LOCK:
