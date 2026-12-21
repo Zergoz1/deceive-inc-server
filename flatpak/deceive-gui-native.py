@@ -52,13 +52,8 @@ def ensure_backend():
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        # Universal scale from screen width: 1920px wide = 1.0,
-        # clamped so small/large displays stay sane.
-        global UI_SCALE
-        try:
-            UI_SCALE = min(1.6, max(0.75, self.winfo_screenwidth() / 1920))
-        except Exception:
-            UI_SCALE = 1.0
+        # Fixed pixel-based UI: identical rendering everywhere,
+        # independent of display scaling / DPI / sandbox.
         self.title("Deceive Inc. Server - Control Panel")
         # Window/taskbar icon (matches launcher icon)
         try:
