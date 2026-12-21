@@ -35,6 +35,32 @@ The server keeps running in the background when you exit the menu
 
 ---
 
+## Windows (.exe)
+
+Single-file Windows GUI: install/update, start/stop/restart, settings,
+firewall + UPnP buttons, live log. Full guide: `windows/README-WINDOWS.md`.
+
+- **Use it:** download `DeceiveIncServer.exe`, double-click
+  (SmartScreen: More info -> Run anyway), press **Install / Update**,
+  set name/password (empty = unlocked), **Start**.
+- **Build it yourself** (Python 3 from python.org):
+  ```bat
+  cd windows
+  build-windows.bat
+  ```
+  Output: `windows\dist\DeceiveIncServer.exe`.
+- Slow laptop: needs ~2-4 GB RAM; 8 GB+ comfortable for 2 players.
+
+## Get the code / build everything (Linux)
+
+```sh
+git clone https://github.com/Zergoz1/deceive-inc-server.git
+cd deceive-inc-server
+sh build-all.sh   # Flatpak + AppImage + zip into dist/
+```
+
+---
+
 ## The three ways to control it
 
 All three share the same backend/files, so settings stay in sync.
