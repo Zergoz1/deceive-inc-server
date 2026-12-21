@@ -16,10 +16,14 @@ ACC, ACC2, OK, BAD, CYAN = "#ffb347", "#ff7847", "#3ddc84", "#ff5470", "#4dd8ff"
 
 # Flatpak/XWayland ignores host display scaling, rendering ~2.2x small.
 # Scale fonts up only inside Flatpak; host/AppImage stays normal.
-FONT_SCALE = 2.2 if os.environ.get("FLATPAK_ID") else 1.0
+IN_FLATPAK = bool(os.environ.get("FLATPAK_ID"))
 def F(size, bold=False):
-    return ("DejaVu Sans", -round(size * 1.55 * FONT_SCALE),
-            "bold" if bold else "normal")
+    weight = "bold" if bold else "normal"
+    if IN_FLATPAK:
+        # Pixel size, scaled up: XWayland ignores host display scaling.
+        return ("DejaVu Sans", -round(size * 1.55 * 2.2), weight)
+    # Host/AppImage: normal point sizes, Tk applies display scaling.
+    return ("DejaVu Sans", size, weight)
 
 def api(path, data=None):
     try:
