@@ -17,6 +17,15 @@ cp DeceiveServer.flatpak ../dist/
 cd ..
 
 echo "== AppImage =="
+if ! command -v appimagetool >/dev/null 2>&1; then
+    echo "Downloading appimagetool..."
+    mkdir -p "$HOME/.cache/deceive-server-build"
+    curl -sSL -o "$HOME/.cache/deceive-server-build/appimagetool" \
+        https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+    chmod +x "$HOME/.cache/deceive-server-build/appimagetool"
+    PATH="$HOME/.cache/deceive-server-build:$PATH"
+    export PATH
+fi
 if command -v appimagetool >/dev/null 2>&1; then
     rm -rf /tmp/DeceiveServer.AppDir
     mkdir -p /tmp/DeceiveServer.AppDir/usr/share/deceive-server
@@ -72,8 +81,8 @@ exec python3 deceive-gui-native.py "$@"
 RUN
     chmod +x /tmp/DeceiveServer.AppDir/AppRun
     chmod -R a+rX /tmp/DeceiveServer.AppDir
-    ARCH=x86_64 appimagetool /tmp/DeceiveServer.AppDir \
-        dist/Deceive-Inc-Server-x86_64.AppImage
+    ARCH=x86_64 appimagetool --appimage-extract-and-run \
+        /tmp/DeceiveServer.AppDir dist/Deceive-Inc-Server-x86_64.AppImage
 else
     echo "appimagetool not found - skipping AppImage."
     echo "Get it from https://github.com/AppImage/appimagetool/releases"
@@ -91,7 +100,13 @@ with zipfile.ZipFile('dist/deceive-inc-server-complete.zip', 'w',
             if f.endswith(('.flatpak', '.AppImage')):
                 continue
             p = os.path.join(root, f)
-            z.write(p, os.path.join('deceive-inc-server', p[2:]))
+            # Fixed timestamp: some files carry pre-1980 mtimes,
+            # which ZIP cannot represent.
+            info = zipfile.ZipInfo(os.path.join('deceive-inc-server', p[2:]),
+                                   date_time=(2026, 12, 21, 0, 0, 0))
+            info.external_attr = 0o644 << 16
+            with open(p, 'rb') as fh:
+                z.writestr(info, fh.read())
 print('zip done')
 PY
 
