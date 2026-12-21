@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Deceive Inc. Server
+Comment=GUI control panel for your Deceive Inc. community server
+Exec=deceive-gui-native
+Icon=io.github.deceivecommunity.DeceiveServer
+Terminal=false
+Categories=Game;

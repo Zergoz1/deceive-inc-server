@@ -1,0 +1,17 @@
+[Unit]
+Description=Deceive Inc. Server web control panel
+After=network.target
+
+[Service]
+Type=simple
+# Change these three lines to your setup:
+User=youruser
+WorkingDirectory=/home/youruser/deceive-server
+Environment=DECEIVE_GUI_PASSWORD=change-me-to-a-strong-password
+Environment=DECEIVE_GUI_PORT=8765
+ExecStart=/usr/bin/python3 /home/youruser/deceive-server/deceive-gui.py --host 0.0.0.0 --no-browser
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

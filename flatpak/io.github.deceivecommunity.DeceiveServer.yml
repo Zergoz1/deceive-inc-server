@@ -1,0 +1,52 @@
+# Flatpak manifest - Deceive Inc. Server control panel
+# Build:  flatpak-builder --user --install --force-clean build-dir io.github.deceivecommunity.DeceiveServer.yml
+# NOTE: change the app-id to a domain/GitHub account you control before
+# submitting anywhere (Flathub requires you to prove ownership of the ID).
+app-id: io.github.deceivecommunity.DeceiveServer
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: deceive-gui-native
+finish-args:
+  # Display - Tkinter is X11-only, needs a real X11 socket (XWayland)
+  - --socket=x11
+  - --share=ipc
+  # Server browser / panel / game traffic checks
+  - --share=network
+  # Server files live in ~/DeceiveIncServer (script + data + logs)
+  - --filesystem=home
+  # Run host tools the panel needs (ss, ip, upnpc, steamcmd via script,
+  # firewall helpers) through flatpak-spawn --host.
+  # WARNING: this effectively escapes the sandbox. Flathub reviewers
+  # will almost certainly reject this permission - see README-FLATPAK.md.
+  - --talk-name=org.freedesktop.Flatpak
+modules:
+  - name: deceive-server-panel
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 deceive-gui.py /app/share/deceive-server/deceive-gui.py
+      - install -Dm755 deceive-gui-native.py /app/share/deceive-server/deceive-gui-native.py
+      - install -Dm755 deceive-server.sh /app/share/deceive-server/deceive-server.sh
+      - install -Dm644 README.md /app/share/deceive-server/README.md
+      - install -Dm644 deceive-server.png /app/share/deceive-server/deceive-server.png
+      - install -Dm755 run-native.sh /app/bin/deceive-gui-native
+      - install -Dm644 io.github.deceivecommunity.DeceiveServer.desktop /app/share/applications/io.github.deceivecommunity.DeceiveServer.desktop
+      - install -Dm644 io.github.deceivecommunity.DeceiveServer.metainfo.xml /app/share/metainfo/io.github.deceivecommunity.DeceiveServer.metainfo.xml
+      - install -Dm644 deceive-server.png /app/share/icons/hicolor/256x256/apps/io.github.deceivecommunity.DeceiveServer.png
+    sources:
+      - type: file
+        path: deceive-gui.py
+      - type: file
+        path: deceive-gui-native.py
+      - type: file
+        path: deceive-server.sh
+      - type: file
+        path: README.md
+      - type: file
+        path: run-native.sh
+      - type: file
+        path: io.github.deceivecommunity.DeceiveServer.desktop
+      - type: file
+        path: io.github.deceivecommunity.DeceiveServer.metainfo.xml
+      - type: file
+        path: deceive-server.png

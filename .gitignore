@@ -1,0 +1,7 @@
+deceive-server-data/
+build-dir/
+repo/
+*.flatpak
+*.AppImage
+__pycache__/
+*.pyc

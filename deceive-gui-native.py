@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""
+Deceive Inc. Server - dedicated native GUI (Tkinter, no browser)
+Double-click deceive-gui-native.sh, or: python3 deceive-gui-native.py
+Talks to the same local panel backend (auto-started if needed).
+"""
+import json, math, os, random, subprocess, sys, threading, time, urllib.request
+from pathlib import Path
+import tkinter as tk
+from tkinter import ttk, messagebox
+
+HERE = Path(__file__).resolve().parent
+BASE = "http://127.0.0.1:8765"
+BG, CARD, LINE, TXT, MUT = "#0b0e14", "#141a26", "#26314a", "#e8ecf4", "#8b96b0"
+ACC, ACC2, OK, BAD, CYAN = "#ffb347", "#ff7847", "#3ddc84", "#ff5470", "#4dd8ff"
+
+def api(path, data=None):
+    try:
+        if data is None:
+            with urllib.request.urlopen(BASE + path, timeout=4) as r:
+                return json.loads(r.read())
+        req = urllib.request.Request(
+            BASE + path, data=json.dumps(data).encode(),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.loads(r.read())
+    except Exception:
+        return None
+
+def ensure_backend():
+    if api("/api/status") is not None:
+        return None
+    proc = subprocess.Popen(
+        [sys.executable, str(HERE / "deceive-gui.py"), "--no-browser"],
+        cwd=str(HERE), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(40):
+        if api("/api/status") is not None:
+            break
+        time.sleep(0.25)
+    return proc
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        # Flatpak/XWayland reports tiny DPI -> everything renders small.
+        # Force a sane scaling so fonts match the AppImage/host build.
+        try:
+            self.tk.call("tk", "scaling", 1.0)
+        except Exception:
+            pass
+        self.title("Deceive Inc. Server - Control Panel")
+        # Window/taskbar icon (matches launcher icon)
+        try:
+            _icon = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 "deceive-server.png")
+            if os.path.exists(_icon):
+                self._icon_img = tk.PhotoImage(file=_icon)
+                self.iconphoto(True, self._icon_img)
+        except Exception:
+            pass
+        self.geometry("980x680")
+        self.minsize(820, 560)
+        self.configure(bg=BG)
+        self.backend = ensure_backend()
+        self.status = {}
+        self.entries = []
+        self.build()
+        self.refresh()
+        self.after(2000, self.tick)
+
+    # ---------- styling helpers ----------
+    def card(self, parent, title):
+        f = tk.Frame(parent, bg=CARD, highlightbackground=LINE,
+                     highlightthickness=1, padx=14, pady=12)
+        tk.Label(f, text=title, bg=CARD, fg=ACC,
+                 font=("DejaVu Sans", -17, "bold")).pack(anchor="w", pady=(0, 10))
+        return f
+
+    def btn(self, parent, text, cmd, primary=False, danger=False):
+        bg = ACC if primary else ("#c81e3a" if danger else "#1a2233")
+        fg = "#1a1206" if primary else TXT
+        b = tk.Button(parent, text=text, command=cmd, bg=bg, fg=fg,
+                      activebackground=ACC2, activeforeground="#fff",
+                      relief="flat", font=("DejaVu Sans", -16, "bold"),
+                      padx=14, pady=8, cursor="hand2")
+        b.pack(side="left", padx=(0, 8), pady=4)
+        base_bg = bg
+        b.bind("<Enter>", lambda e: b.config(bg=ACC2 if primary else "#26314a"))
+        b.bind("<Leave>", lambda e: b.config(bg=base_bg))
+        return b
+
+    def entry(self, parent, label, value=""):
+        tk.Label(parent, text=label, bg=CARD, fg=MUT,
+                 font=("DejaVu Sans", -12, "bold")).pack(anchor="w", pady=(8, 2))
+        e = tk.Entry(parent, bg="#0d1220", fg=TXT, insertbackground=TXT,
+                     relief="flat", font=("DejaVu Sans", -17))
+        e.insert(0, value)
+        e.pack(fill="x", ipady=6)
+        return e
+
+    # ---------- layout ----------
+    def build(self):
+        self.banner = tk.Canvas(self, height=74, bg="#0d1220",
+                                highlightthickness=0)
+        self.banner.pack(fill="x")
+        self.orbs = [{"x": random.uniform(0, 980), "y": random.uniform(6, 68),
+                      "r": random.uniform(2, 26),
+                      "vx": random.uniform(-.7, .7), "vy": random.uniform(-.25, .25),
+                      "c": random.choice(["#ffb347", "#ff7847", "#4dd8ff", "#ff5470"])}
+                     for _ in range(34)]
+        self.t0 = time.time()
+        self.animate_banner()
+        head = tk.Frame(self, bg=BG)
+        head.pack(fill="x", padx=18, pady=(16, 8))
+        tk.Label(head, text=" DECEIVE INC. SERVER", bg=BG, fg=TXT,
+                 font=("DejaVu Sans", -31, "bold")).pack(side="left")
+        self.pill = tk.Label(head, text="* checking...", bg=CARD, fg=MUT,
+                             font=("DejaVu Sans", -17, "bold"), padx=14, pady=6)
+        self.pill.pack(side="right")
+        self.subtitle = tk.Label(self, text="", bg=BG, fg=MUT,
+                                 font=("DejaVu Sans", -16))
+        self.subtitle.pack(anchor="w", padx=18)
+
+        main = tk.Frame(self, bg=BG)
+        main.pack(fill="both", expand=True, padx=18, pady=12)
+        left = tk.Frame(main, bg=BG); left.pack(side="left", fill="both", expand=True)
+        right = tk.Frame(main, bg=BG); right.pack(side="right", fill="both", expand=True, padx=(14, 0))
+
+        c = self.card(left, ">  SERVER CONTROL"); c.pack(fill="x", pady=(0, 12))
+        row = tk.Frame(c, bg=CARD); row.pack(anchor="w")
+        self.btn(row, "> Start", lambda: self.act("start"), primary=True)
+        self.btn(row, "# Stop", lambda: self.act("stop"))
+        self.btn(row, "@ Restart", lambda: self.act("restart"))
+        self.btn(row, "v Install / update", lambda: self.act("install"))
+        row2 = tk.Frame(c, bg=CARD); row2.pack(anchor="w")
+        self.btn(row2, "! FIX EVERYTHING", lambda: self.act("fixall"), primary=True)
+        self.btn(row2, " UPnP forward", lambda: self.act("upnp"))
+        self.job = tk.Text(c, height=7, bg="#080b11", fg="#a9c7a9",
+                           relief="flat", font=("Consolas", 9), wrap="word")
+        self.job.pack(fill="x", pady=(10, 0))
+
+        c = self.card(left, "  LIVE STATUS"); c.pack(fill="x", pady=(0, 12))
+        self.live = tk.Label(c, text="...", bg=CARD, fg=TXT, justify="left",
+                             font=("DejaVu Sans", -17), anchor="w")
+        self.live.pack(fill="x")
+
+        c = self.card(left, "  CONNECTED PEERS"); c.pack(fill="both", expand=True)
+        self.peers = tk.Frame(c, bg=CARD); self.peers.pack(fill="both", expand=True)
+
+        c = self.card(right, "  NAME & PASSWORD"); c.pack(fill="x", pady=(0, 12))
+        self.name_e = self.entry(c, "SERVER NAME")
+        self.pw_e = self.entry(c, "PASSWORD (EMPTY = UNLOCKED)")
+        row = tk.Frame(c, bg=CARD); row.pack(anchor="w", pady=(10, 0))
+        self.btn(row, "Save", self.save_name_pw, primary=True)
+        self.btn(row, "Save + restart", lambda: self.save_name_pw(True))
+
+        c = self.card(right, "  GAME SETTINGS"); c.pack(fill="x", pady=(0, 12))
+        self.mode = ttk.Combobox(c, values=["Solo", "Duo", "Trio"], state="readonly")
+        tk.Label(c, text="MODE", bg=CARD, fg=MUT, font=("DejaVu Sans", -12, "bold")).pack(anchor="w")
+        self.mode.pack(fill="x", pady=(2, 6))
+        self.bots = ttk.Combobox(c, values=["off", "on"], state="readonly")
+        tk.Label(c, text="BOTS", bg=CARD, fg=MUT, font=("DejaVu Sans", -12, "bold")).pack(anchor="w")
+        self.bots.pack(fill="x", pady=(2, 6))
+        self.minp = self.entry(c, "MIN PLAYERS TO START", "2")
+        self.maxp = self.entry(c, "MAX PLAYERS", "12")
+        tk.Label(c, text="LOBBY COUNTDOWN (SECONDS)", bg=CARD, fg=MUT,
+                 font=("DejaVu Sans", -12, "bold")).pack(anchor="w", pady=(10, 2))
+        self.cd = tk.Scale(c, from_=0, to=90, orient="horizontal", bg=CARD,
+                           fg=TXT, troughcolor="#0d1220", highlightthickness=0,
+                           activebackground=ACC)
+        self.cd.set(30); self.cd.pack(fill="x")
+        row = tk.Frame(c, bg=CARD); row.pack(anchor="w", pady=(10, 0))
+        self.btn(row, "Save settings", self.save_quick, primary=True)
+        self.btn(row, "Save + restart", lambda: self.save_quick(True))
+
+        c = self.card(right, "  SERVER LOG"); c.pack(fill="both", expand=True)
+        self.log = tk.Text(c, bg="#080b11", fg="#a9c7a9", relief="flat",
+                           font=("Consolas", 9), wrap="word")
+        self.log.pack(fill="both", expand=True)
+
+        self.protocol("WM_DELETE_WINDOW", self.close)
+
+
+    def animate_banner(self):
+        try:
+            c = self.banner
+            w = max(c.winfo_width(), 400)
+            c.delete("all")
+            t = time.time() - self.t0
+            # layered aurora bands
+            for i, col in enumerate(["#1b2a4a", "#2a1e3f", "#12303a"]):
+                pts = []
+                for x in range(0, w + 40, 40):
+                    y = 38 + 20 * math.sin(x / 150 + t * (0.7 + i * 0.35) + i * 2)
+                    pts += [x, y]
+                c.create_line(*pts, fill=col, width=26, smooth=True,
+                              capstyle="round")
+            # drifting glowing orbs + links
+            for o in self.orbs:
+                o["x"] += o["vx"]; o["y"] += o["vy"]
+                if o["x"] < -30: o["x"] = w + 30
+                if o["x"] > w + 30: o["x"] = -30
+                if o["y"] < 2 or o["y"] > 72: o["vy"] *= -1
+                r = o["r"] * (0.75 + 0.25 * math.sin(t * 2 + o["x"] / 60))
+                c.create_oval(o["x"]-r, o["y"]-r, o["x"]+r, o["y"]+r,
+                              fill=o["c"], outline="", stipple="gray50")
+            c.create_text(18, 37, anchor="w", fill="#ffffff",
+                          font=("DejaVu Sans", -26, "bold"),
+                          text="  DECEIVE INC. SERVER")
+            c.create_text(w - 18, 37, anchor="e", fill="#ffb347",
+                          font=("DejaVu Sans", -16, "bold"),
+                          text="CONTROL PANEL")
+            self.after(33, self.animate_banner)
+        except tk.TclError:
+            pass
+
+    # ---------- actions ----------
+    def act(self, name):
+        threading.Thread(target=lambda: api(f"/api/{name}", {}),
+                         daemon=True).start()
+        self.after(600, self.refresh)
+
+    def save_name_pw(self, restart=False):
+        api("/api/name_password",
+            {"name": self.name_e.get(), "password": self.pw_e.get()})
+        messagebox.showinfo("Saved", "Unlocked " if not self.pw_e.get()
+                            else "Saved with password ")
+        if restart:
+            self.act("restart")
+        self.refresh()
+
+    def save_quick(self, restart=False):
+        api("/api/quick", {"MODE": self.mode.get(), "BOTS": self.bots.get(),
+                           "MIN_PLAYERS": self.minp.get(),
+                           "MAX_PLAYERS": self.maxp.get()})
+        api("/api/countdown", {"seconds": int(self.cd.get())})
+        messagebox.showinfo("Saved", "Settings saved. Restart to apply.")
+        if restart:
+            self.act("restart")
+        self.refresh()
+
+    def kick(self, ip):
+        if messagebox.askyesno("Kick", f"Kick + block {ip}?"):
+            api("/api/kick", {"ip": ip})
+            self.refresh()
+
+    # ---------- refresh ----------
+    def tick(self):
+        self.refresh()
+        self.after(2000, self.tick)
+
+    def refresh(self):
+        s = api("/api/status")
+        if not s:
+            self.pill.config(text="* panel offline", fg=BAD)
+            return
+        first = not self.status
+        self.status = s
+        st, log = s["settings"], s["log"]
+        self.pill.config(
+            text=f"* LIVE - PID {s['pid']}" if s["running"]
+                 else ("* installed - stopped" if s["installed"]
+                       else "* not installed"),
+            fg=OK if s["running"] else BAD)
+        self.subtitle.config(
+            text=f"{st['SERVER_NAME']} - {st['MODE']} - bots {st['BOTS']} - "
+                 f"{' password set' if st['SERVER_PASSWORD'] else ' unlocked'}"
+                 f" - region {st['REGION']}")
+        self.live.config(text="\n".join([
+            f"Map:  {log.get('map') or '-'}",
+            f"Match state:  {log.get('state') or '-'}",
+            f"Mode:  {log.get('faction') or '-'}   {log.get('botfill') or ''}",
+            f"Uptime:  {s['stats'].get('uptime', '-')}    "
+            f"CPU {s['stats'].get('cpu', '-')}%   RAM {s['stats'].get('mem', '-')}%",
+            f"Connections accepted:  {log.get('joins', 0)}",
+            f"Ports:  UDP {st['GAME_PORT']} + {st['QUERY_PORT']}",
+            f"Reply IP:  {s.get('default_src') or '-'}",
+            f"LAN:  {', '.join(x['ip'] for x in s['lan']) or '-'}",
+        ]))
+        for w in self.peers.winfo_children():
+            w.destroy()
+        if s["peers"]:
+            for p in s["peers"]:
+                row = tk.Frame(self.peers, bg=CARD); row.pack(fill="x", pady=2)
+                tk.Label(row, text=f" {p}", bg=CARD, fg=TXT,
+                         font=("DejaVu Sans", -17)).pack(side="left")
+                ip = p.split(":")[0]
+                tk.Button(row, text="Kick", bg="#c81e3a", fg="#fff",
+                          relief="flat", font=("DejaVu Sans", -14, "bold"),
+                          command=lambda ip=ip: self.kick(ip)).pack(side="right")
+        else:
+            tk.Label(self.peers, text="nobody connected", bg=CARD, fg=MUT).pack(anchor="w")
+        jobs = s.get("jobs", {})
+        self.job.delete("1.0", "end")
+        for k, v in jobs.items():
+            self.job.insert("end", f"[{k} {'running' if v['running'] else 'done'}]\n")
+            self.job.insert("end", "\n".join(v["output"][-12:]) + "\n")
+        self.log.delete("1.0", "end")
+        self.log.insert("end", "\n".join(s["log_tail"]))
+        self.log.see("end")
+        if first:
+            self.name_e.delete(0, "end"); self.name_e.insert(0, st["SERVER_NAME"])
+            self.pw_e.delete(0, "end"); self.pw_e.insert(0, st["SERVER_PASSWORD"])
+            self.mode.set(st["MODE"]); self.bots.set(st["BOTS"])
+            self.minp.delete(0, "end"); self.minp.insert(0, st["MIN_PLAYERS"])
+            self.maxp.delete(0, "end"); self.maxp.insert(0, st["MAX_PLAYERS"])
+            ent = api("/api/settings")
+            if ent:
+                for e in ent["entries"]:
+                    if e["key"] == "LobbyCountdownTime":
+                        try:
+                            self.cd.set(int(e["value"]))
+                        except ValueError:
+                            pass
+
+    def close(self):
+        # Leave backend + game server running; just close the window.
+        self.destroy()
+
+if __name__ == "__main__":
+    App().mainloop()

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.deceivecommunity.DeceiveServer</id>
+  <name>Deceive Inc. Server</name>
+  <summary>Control panel for a Deceive Inc. community dedicated server</summary>
+  <description>
+    <p>Install, configure and monitor a Deceive Inc. community server:
+    start/stop, live status, player kicking, UPnP port forwarding,
+    game settings including lobby countdown, and one-button repair
+    for common connection problems.</p>
+    <p>Unofficial community tool. Not affiliated with Sweet Bandits
+    Studios or Tripwire Interactive. The game server itself is
+    downloaded from Steam (app 5007710) on first install.</p>
+  </description>
+  <launchable type="desktop-id">io.github.deceivecommunity.DeceiveServer.desktop</launchable>
+  <developer id="io.github.deceivecommunity"><name>Community</name></developer>
+  <url type="homepage">https://github.com/deceivecommunity</url>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.0" date="2026-12-21"/>
+  </releases>
+</component>

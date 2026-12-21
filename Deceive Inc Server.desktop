@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Deceive Inc. Server
+Comment=Native GUI control panel for your Deceive Inc. community server
+# EDIT the folder below if your server files live somewhere else:
+Exec=sh -c 'cd "$HOME/Desktop/Deceive Inc Server/deceive-server-arch" && ./deceive-gui-native.sh'
+Icon=applications-games
+Terminal=false
+Categories=Game;
