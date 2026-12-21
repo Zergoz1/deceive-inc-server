@@ -28,6 +28,8 @@ modules:
     subdir: unix
     config-opts:
       - --enable-threads
+      - --libdir=/app/lib
+    cleanup: []
     sources:
       - type: archive
         url: https://prdownloads.sourceforge.net/tcl/tcl8.6.16-src.tar.gz
@@ -38,7 +40,9 @@ modules:
     config-opts:
       - --enable-threads
       - --enable-xft
+      - --libdir=/app/lib
       - --with-tcl=/app/lib
+    cleanup: []
     sources:
       - type: archive
         url: https://prdownloads.sourceforge.net/tcl/tk8.6.16-src.tar.gz
