@@ -108,6 +108,7 @@ class App(tk.Tk):
         self.btn(row2, "! FIX EVERYTHING", self.fixall, primary=True)
         self.btn(row2, " UPnP forward", self.upnp)
         self.btn(row2, " Firewall ports", self.firewall)
+        self.btn(row2, "Uninstall everything", self.uninstall)
         self.job = tk.Text(c, height=7, bg="#080b11", fg="#a9c7a9", relief="flat", font=("Consolas", 9), wrap="word")
         self.job.pack(fill="x", pady=(10, 0))
         c = self.card(left, "  LIVE STATUS"); c.pack(fill="x", pady=(0, 12))
@@ -253,6 +254,16 @@ class App(tk.Tk):
         r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True)
         self.say("UPnP: " + (f"forwarded 7777/7778 to {lan}" if r.returncode == 0
                              else "failed (router UPnP off?) - forward UDP 7777+7778 manually"))
+
+    def uninstall(self):
+        import shutil
+        if messagebox.askyesno("Uninstall everything?",
+                "Stop the server and delete ALL server files and config? "
+                "The exe itself stays."):
+            self.stop()
+            shutil.rmtree(DATA, ignore_errors=True)
+            self.say("Uninstalled. Server files deleted.")
+            self.refresh()
 
     def fixall(self):
         self.say("FIX EVERYTHING: UPnP + firewall + restart...")

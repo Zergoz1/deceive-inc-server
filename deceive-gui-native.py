@@ -162,6 +162,7 @@ class App(tk.Tk):
         self.job.pack(fill="x", pady=(10, 0))
         _clr = tk.Frame(c, bg=CARD); _clr.pack(anchor="w")
         self.btn(_clr, "Clear console", self.clear_console)
+        self.btn(_clr, "Uninstall everything", self.uninstall, danger=True)
 
         c = self.card(left, "  LIVE STATUS"); c.pack(fill="x", pady=(0, 12))
         self.live = tk.Label(c, text="...", bg=CARD, fg=TXT, justify="left",
@@ -204,6 +205,14 @@ class App(tk.Tk):
 
         self.protocol("WM_DELETE_WINDOW", self.close)
 
+
+    def uninstall(self):
+        if messagebox.askyesno("Uninstall everything?",
+                "Stop the server and delete ALL server files, config, "
+                "port forwards and firewall rules? The GUI/app itself stays."):
+            threading.Thread(target=lambda: api("/api/uninstall",
+                             {"confirm": "yes"}), daemon=True).start()
+            self.after(600, self.refresh)
 
     def clear_console(self):
         for w in (getattr(self, "job", None), getattr(self, "log", None)):
