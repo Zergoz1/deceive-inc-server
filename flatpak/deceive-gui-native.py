@@ -158,8 +158,10 @@ class App(tk.Tk):
         self.btn(row2, "! FIX EVERYTHING", lambda: self.act("fixall"), primary=True)
         self.btn(row2, " UPnP forward", lambda: self.act("upnp"))
         self.job = tk.Text(c, height=7, bg="#080b11", fg="#a9c7a9",
-                           relief="flat", font=("Consolas", 9), wrap="word")
+                           relief="flat", font=("Consolas", 11), wrap="word")
         self.job.pack(fill="x", pady=(10, 0))
+        _clr = tk.Frame(c, bg=CARD); _clr.pack(anchor="w")
+        self.btn(_clr, "Clear console", self.clear_console)
 
         c = self.card(left, "  LIVE STATUS"); c.pack(fill="x", pady=(0, 12))
         self.live = tk.Label(c, text="...", bg=CARD, fg=TXT, justify="left",
@@ -197,11 +199,16 @@ class App(tk.Tk):
 
         c = self.card(right, "  SERVER LOG"); c.pack(fill="both", expand=True)
         self.log = tk.Text(c, bg="#080b11", fg="#a9c7a9", relief="flat",
-                           font=("Consolas", 9), wrap="word")
+                           font=("Consolas", 11), wrap="word")
         self.log.pack(fill="both", expand=True)
 
         self.protocol("WM_DELETE_WINDOW", self.close)
 
+
+    def clear_console(self):
+        for w in (getattr(self, "job", None), getattr(self, "log", None)):
+            if w is not None:
+                w.delete("1.0", "end")
 
     def animate_banner(self):
         try:
