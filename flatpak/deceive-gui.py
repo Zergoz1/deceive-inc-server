@@ -217,6 +217,11 @@ def run_job(name, cmd, stdin_data=None):
     return True
 
 def script_cmd(*args):
+    # Inside Flatpak the sandbox has no sudo/pacman/host tools, so run
+    # the script on the host (manifest grants org.freedesktop.Flatpak).
+    if os.environ.get("FLATPAK_ID"):
+        return ["flatpak-spawn", "--host", f"--directory={HERE}",
+                "sh", str(SCRIPT), *args]
     return ["sh", str(SCRIPT), *args]
 
 

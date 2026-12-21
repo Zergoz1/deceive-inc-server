@@ -64,7 +64,7 @@ class App(tk.Tk):
                 self.iconphoto(True, self._icon_img)
         except Exception:
             pass
-        self.geometry("980x680")
+        self.geometry("1020x780")
         self.minsize(820, 560)
         self.configure(bg=BG)
         self.backend = ensure_backend()
@@ -127,8 +127,24 @@ class App(tk.Tk):
                                  font=F(10))
         self.subtitle.pack(anchor="w", padx=18)
 
-        main = tk.Frame(self, bg=BG)
-        main.pack(fill="both", expand=True, padx=18, pady=12)
+        # Scrollable main area so save buttons/slider never get cut off
+        _wrap = tk.Frame(self, bg=BG); _wrap.pack(fill="both", expand=True)
+        _canvas = tk.Canvas(_wrap, bg=BG, highlightthickness=0)
+        _scroll = tk.Scrollbar(_wrap, orient="vertical", command=_canvas.yview)
+        _canvas.configure(yscrollcommand=_scroll.set)
+        _scroll.pack(side="right", fill="y")
+        _canvas.pack(side="left", fill="both", expand=True)
+        main = tk.Frame(_canvas, bg=BG)
+        _win = _canvas.create_window((0, 0), window=main, anchor="nw")
+        main.bind("<Configure>", lambda e: _canvas.configure(
+            scrollregion=_canvas.bbox("all")))
+        _canvas.bind("<Configure>", lambda e: _canvas.itemconfig(
+            _win, width=e.width))
+        _canvas.bind_all("<MouseWheel>", lambda e: _canvas.yview_scroll(
+            int(-e.delta / 120), "units"))
+        _canvas.bind_all("<Button-4>", lambda e: _canvas.yview_scroll(-1, "units"))
+        _canvas.bind_all("<Button-5>", lambda e: _canvas.yview_scroll(1, "units"))
+        main.configure(padx=18, pady=12)
         left = tk.Frame(main, bg=BG); left.pack(side="left", fill="both", expand=True)
         right = tk.Frame(main, bg=BG); right.pack(side="right", fill="both", expand=True, padx=(14, 0))
 
