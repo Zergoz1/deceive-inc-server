@@ -4,7 +4,7 @@
 # submitting anywhere (Flathub requires you to prove ownership of the ID).
 app-id: io.github.deceivecommunity.DeceiveServer
 runtime: org.freedesktop.Platform
-runtime-version: '24.08'
+runtime-version: '25.08'
 sdk: org.freedesktop.Sdk
 command: deceive-gui-native
 finish-args:

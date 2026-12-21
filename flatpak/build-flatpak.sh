@@ -8,8 +8,8 @@ if ! command -v flatpak-builder >/dev/null 2>&1; then
 fi
 flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
 flatpak install --user -y flathub \
-    org.freedesktop.Platform//24.08 \
-    org.freedesktop.Sdk//24.08
+    org.freedesktop.Platform//25.08 \
+    org.freedesktop.Sdk//25.08
 # Build into a local repo, then export one .flatpak file
 flatpak-builder --repo=repo --force-clean \
     --install-deps-from=flathub \

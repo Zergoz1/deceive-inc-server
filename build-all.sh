@@ -8,9 +8,10 @@ set -e
 cd "$(dirname "$0")"
 mkdir -p dist
 
+echo "== Icon =="
+python3 tools/make-icon.py || pip install --user pillow && python3 tools/make-icon.py
 echo "== Flatpak =="
 cd flatpak
-python3 ../tools/make-icon.py 2>/dev/null || true
 sh build-flatpak.sh
 cp DeceiveServer.flatpak ../dist/
 cd ..
