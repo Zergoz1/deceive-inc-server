@@ -73,7 +73,7 @@ class App(tk.Tk):
         f = tk.Frame(parent, bg=CARD, highlightbackground=LINE,
                      highlightthickness=1, padx=14, pady=12)
         tk.Label(f, text=title, bg=CARD, fg=ACC,
-                 font=("DejaVu Sans", -17, "bold")).pack(anchor="w", pady=(0, 10))
+                 font=F(11, True)).pack(anchor="w", pady=(0, 10))
         return f
 
     def btn(self, parent, text, cmd, primary=False, danger=False):
@@ -81,7 +81,7 @@ class App(tk.Tk):
         fg = "#1a1206" if primary else TXT
         b = tk.Button(parent, text=text, command=cmd, bg=bg, fg=fg,
                       activebackground=ACC2, activeforeground="#fff",
-                      relief="flat", font=("DejaVu Sans", -16, "bold"),
+                      relief="flat", font=F(10, True),
                       padx=14, pady=8, cursor="hand2")
         b.pack(side="left", padx=(0, 8), pady=4)
         base_bg = bg
@@ -91,9 +91,9 @@ class App(tk.Tk):
 
     def entry(self, parent, label, value=""):
         tk.Label(parent, text=label, bg=CARD, fg=MUT,
-                 font=("DejaVu Sans", -12, "bold")).pack(anchor="w", pady=(8, 2))
+                 font=F(8, True)).pack(anchor="w", pady=(8, 2))
         e = tk.Entry(parent, bg="#0d1220", fg=TXT, insertbackground=TXT,
-                     relief="flat", font=("DejaVu Sans", -17))
+                     relief="flat", font=F(11))
         e.insert(0, value)
         e.pack(fill="x", ipady=6)
         return e
@@ -113,12 +113,12 @@ class App(tk.Tk):
         head = tk.Frame(self, bg=BG)
         head.pack(fill="x", padx=18, pady=(16, 8))
         tk.Label(head, text=" DECEIVE INC. SERVER", bg=BG, fg=TXT,
-                 font=("DejaVu Sans", -31, "bold")).pack(side="left")
+                 font=F(20, True)).pack(side="left")
         self.pill = tk.Label(head, text="* checking...", bg=CARD, fg=MUT,
-                             font=("DejaVu Sans", -17, "bold"), padx=14, pady=6)
+                             font=F(11, True), padx=14, pady=6)
         self.pill.pack(side="right")
         self.subtitle = tk.Label(self, text="", bg=BG, fg=MUT,
-                                 font=("DejaVu Sans", -16))
+                                 font=F(10))
         self.subtitle.pack(anchor="w", padx=18)
 
         main = tk.Frame(self, bg=BG)
@@ -141,7 +141,7 @@ class App(tk.Tk):
 
         c = self.card(left, "  LIVE STATUS"); c.pack(fill="x", pady=(0, 12))
         self.live = tk.Label(c, text="...", bg=CARD, fg=TXT, justify="left",
-                             font=("DejaVu Sans", -17), anchor="w")
+                             font=F(11), anchor="w")
         self.live.pack(fill="x")
 
         c = self.card(left, "  CONNECTED PEERS"); c.pack(fill="both", expand=True)
@@ -156,15 +156,15 @@ class App(tk.Tk):
 
         c = self.card(right, "  GAME SETTINGS"); c.pack(fill="x", pady=(0, 12))
         self.mode = ttk.Combobox(c, values=["Solo", "Duo", "Trio"], state="readonly")
-        tk.Label(c, text="MODE", bg=CARD, fg=MUT, font=("DejaVu Sans", -12, "bold")).pack(anchor="w")
+        tk.Label(c, text="MODE", bg=CARD, fg=MUT, font=F(8, True)).pack(anchor="w")
         self.mode.pack(fill="x", pady=(2, 6))
         self.bots = ttk.Combobox(c, values=["off", "on"], state="readonly")
-        tk.Label(c, text="BOTS", bg=CARD, fg=MUT, font=("DejaVu Sans", -12, "bold")).pack(anchor="w")
+        tk.Label(c, text="BOTS", bg=CARD, fg=MUT, font=F(8, True)).pack(anchor="w")
         self.bots.pack(fill="x", pady=(2, 6))
         self.minp = self.entry(c, "MIN PLAYERS TO START", "2")
         self.maxp = self.entry(c, "MAX PLAYERS", "12")
         tk.Label(c, text="LOBBY COUNTDOWN (SECONDS)", bg=CARD, fg=MUT,
-                 font=("DejaVu Sans", -12, "bold")).pack(anchor="w", pady=(10, 2))
+                 font=F(8, True)).pack(anchor="w", pady=(10, 2))
         self.cd = tk.Scale(c, from_=0, to=90, orient="horizontal", bg=CARD,
                            fg=TXT, troughcolor="#0d1220", highlightthickness=0,
                            activebackground=ACC)
@@ -205,10 +205,10 @@ class App(tk.Tk):
                 c.create_oval(o["x"]-r, o["y"]-r, o["x"]+r, o["y"]+r,
                               fill=o["c"], outline="", stipple="gray50")
             c.create_text(18, 37, anchor="w", fill="#ffffff",
-                          font=("DejaVu Sans", -26, "bold"),
+                          font=F(17, True),
                           text="  DECEIVE INC. SERVER")
             c.create_text(w - 18, 37, anchor="e", fill="#ffb347",
-                          font=("DejaVu Sans", -16, "bold"),
+                          font=F(10, True),
                           text="CONTROL PANEL")
             self.after(33, self.animate_banner)
         except tk.TclError:
@@ -283,10 +283,10 @@ class App(tk.Tk):
             for p in s["peers"]:
                 row = tk.Frame(self.peers, bg=CARD); row.pack(fill="x", pady=2)
                 tk.Label(row, text=f" {p}", bg=CARD, fg=TXT,
-                         font=("DejaVu Sans", -17)).pack(side="left")
+                         font=F(11)).pack(side="left")
                 ip = p.split(":")[0]
                 tk.Button(row, text="Kick", bg="#c81e3a", fg="#fff",
-                          relief="flat", font=("DejaVu Sans", -14, "bold"),
+                          relief="flat", font=F(9, True),
                           command=lambda ip=ip: self.kick(ip)).pack(side="right")
         else:
             tk.Label(self.peers, text="nobody connected", bg=CARD, fg=MUT).pack(anchor="w")
