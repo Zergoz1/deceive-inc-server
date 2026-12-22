@@ -33,11 +33,12 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 
-WINDOWS_BUILD = "Windows + Wine/Proton rewrite - install retry fix"
+WINDOWS_BUILD = "Windows + Wine/Proton rewrite - SteamCMD dependency fix"
 CREATE_NO_WINDOW = 0x08000000
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 CREATE_NEW_CONSOLE = 0x00000010
 STEAMCMD_URL = "https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip"
+VC_REDIST_X86_URL = "https://aka.ms/vs/17/release/vc_redist.x86.exe"
 GAME_PORT = 7777
 QUERY_PORT = 7778
 
@@ -125,6 +126,7 @@ class ServerManager:
         self.pid_file = self.data / "server.pid"
         self.blocked_file = self.data / "blocked-ips.txt"
         self.install_log = self.data / "install.log"
+        self.vc_redist_marker = self.data / "vc-redist-x86-installed.txt"
         self.proc = None
         self.job_proc = None
         self.started_at = None
@@ -335,12 +337,107 @@ class ServerManager:
         return self.running_pid() is not None
 
     def _creation_flags(self):
-        # SteamCMD is a console program that relaunches itself while
-        # self-updating. Under Wine/Proton, CREATE_NO_WINDOW can leave it
-        # without a usable console and produce only a bare exit code.
-        if is_wine():
-            return CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP
         return CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+
+    def _wait_for_steamcmd_children(self, report, timeout=180):
+        """Wait for SteamCMD's self-update child process to finish.
+
+        SteamCMD's parent can exit 7 while a relaunched child is still
+        extracting/installing its update. Starting another SteamCMD at
+        that moment races it and can produce the 32-bit dependency error.
+        """
+        deadline = time.time() + timeout
+        announced = False
+        while time.time() < deadline:
+            try:
+                result = subprocess.run(
+                    [
+                        "tasklist.exe",
+                        "/FI",
+                        "IMAGENAME eq steamcmd.exe",
+                        "/FO",
+                        "CSV",
+                        "/NH",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    errors="replace",
+                    creationflags=CREATE_NO_WINDOW,
+                    timeout=10,
+                )
+            except Exception:
+                return False
+            if "steamcmd.exe" not in (result.stdout or "").lower():
+                return True
+            if not announced:
+                report("Waiting for SteamCMD self-update child process to finish...")
+                announced = True
+            time.sleep(1)
+        report("Timed out waiting for SteamCMD self-update child process.")
+        return False
+
+    def _install_vc_redist_x86(self, report):
+        if self.vc_redist_marker.exists():
+            return True
+        report(
+            "SteamCMD is missing a 32-bit dependency. Installing Microsoft "
+            "Visual C++ Redistributable (x86) into this Windows/Wine prefix..."
+        )
+        installer = self.data / "vc_redist.x86.exe"
+        urllib.request.urlretrieve(VC_REDIST_X86_URL, installer)
+        return_code, _output = self._run_steamcmd(
+            [str(installer), "/install", "/quiet", "/norestart"],
+            report,
+            "Microsoft Visual C++ Redistributable x86 install",
+        )
+        # 1638 = another version already installed; 3010 = success, reboot advised.
+        if return_code in (0, 1638, 3010):
+            self.vc_redist_marker.write_text(
+                f"installed exit code {return_code}\n", encoding="utf-8"
+            )
+            report("Visual C++ x86 runtime installed; rechecking SteamCMD...")
+            return True
+        report(f"Visual C++ x86 installer exited with code {return_code}.")
+        return False
+
+    def _ensure_steamcmd_ready(self, report):
+        """Bootstrap/health-check SteamCMD before every install.
+
+        This also repairs an existing partial SteamCMD folder, not only a
+        freshly downloaded one.
+        """
+        report("Checking SteamCMD is ready...")
+        last_code = None
+        last_output = ""
+        for attempt in range(1, 7):
+            last_code, last_output = self._run_steamcmd(
+                [str(self.steamcmd), "+quit"],
+                report,
+                f"SteamCMD health check {attempt}",
+            )
+            missing_dependency = (
+                "missing a 32-bit dependency" in last_output
+                or "ClientAPI_InitGlobalInstance" in last_output
+            )
+            if not missing_dependency and (
+                last_code == 0 or "Loading Steam API...OK" in last_output
+            ):
+                report(f"SteamCMD ready (health-check exit code {last_code}).")
+                return True
+            report(
+                f"SteamCMD health check {attempt} not ready "
+                f"(exit code {last_code}"
+                + (", missing 32-bit dependency" if missing_dependency else "")
+                + ")."
+            )
+            if missing_dependency and attempt == 2:
+                self._install_vc_redist_x86(report)
+            if attempt < 6:
+                time.sleep(3)
+        raise RuntimeError(
+            "SteamCMD still cannot load its 32-bit Steam client dependency "
+            f"(last exit code {last_code}). Full log: {self.install_log}"
+        )
 
     def _run_steamcmd(self, command, report, label, echo=True):
         """Run SteamCMD, stream useful output and keep a full install log."""
@@ -372,6 +469,8 @@ class ServerManager:
                 return_code = self.job_proc.wait()
             finally:
                 self.job_proc = None
+            if "steamcmd" in str(command[0]).lower():
+                self._wait_for_steamcmd_children(report)
             log.write(f"=== exit code {return_code} ===\n")
         return return_code, "\n".join(lines)
 
@@ -391,19 +490,9 @@ class ServerManager:
                 raise RuntimeError("SteamCMD download did not produce steamcmd.exe")
 
             # A fresh SteamCMD updates/relaunches itself first and commonly
-            # exits 7 (sometimes 8) even when it worked. Bootstrap it before
-            # judging the real install by an exit code.
-            if downloaded_steamcmd:
-                report("Bootstrapping SteamCMD (first run self-updates)...")
-                for attempt in range(1, 4):
-                    return_code, _output = self._run_steamcmd(
-                        [str(self.steamcmd), "+quit"],
-                        report,
-                        f"SteamCMD bootstrap {attempt}",
-                    )
-                    report(f"SteamCMD bootstrap {attempt} exit code {return_code}.")
-                    if return_code == 0:
-                        break
+            # exits 7 (sometimes 8) even when it worked. Health-check every
+            # install so an existing partial SteamCMD is repaired too.
+            self._ensure_steamcmd_ready(report)
 
             # Fetch the app record in a signed-in session first. On a fresh
             # SteamCMD, skipping this can make the first app_update fail

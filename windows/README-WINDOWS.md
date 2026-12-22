@@ -48,11 +48,13 @@ The app, SteamCMD and the Windows dedicated server then run through the
 compatibility layer. Server data is created next to the executable (or
 inside the Wine/Proton prefix location Steam uses for it).
 
-Install/update bootstraps a fresh SteamCMD, fetches the app record
-first, retries SteamCMD up to three times, and checks for SteamCMD's
-success line plus the actual server executable rather than trusting its
-exit code alone. The full install output is kept in
-`deceive-server-data/install.log`.
+Install/update health-checks SteamCMD every time, waits for its
+self-update child process to finish, installs Microsoft Visual C++
+Redistributable (x86) into the prefix if SteamCMD reports a missing
+32-bit dependency, fetches the app record first, retries SteamCMD up to
+three times, and checks for SteamCMD's success line plus the actual
+server executable rather than trusting its exit code alone. The full
+install output is kept in `deceive-server-data/install.log`.
 
 UPnP is implemented directly and does not need PowerShell. Wine/Proton
 cannot manage the Linux host firewall from inside the app, so open UDP
