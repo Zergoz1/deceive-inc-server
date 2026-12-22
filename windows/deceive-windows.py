@@ -133,12 +133,6 @@ class App(tk.Tk):
         self.bots.set("on" if cfg.get("bFillWithBots") == "true" else "off"); self.bots.pack(fill="x", pady=(2, 6))
         self.minp = self.entry(c, "MIN PLAYERS TO START", cfg.get("MinimumDeployedPlayersToStart", "2"))
         self.maxp = self.entry(c, "MAX PLAYERS", cfg.get("MaxPlayers", "12"))
-        tk.Label(c, text="LOBBY COUNTDOWN (SECONDS)", bg=CARD, fg=MUT, font=F(8, True)).pack(anchor="w", pady=(10, 2))
-        self.cd = tk.Scale(c, from_=0, to=90, orient="horizontal", bg=CARD, fg=TXT,
-                           troughcolor="#0d1220", highlightthickness=0, activebackground=ACC)
-        try: self.cd.set(int(float(cfg.get("LobbyCountdownTime", "10"))))
-        except Exception: self.cd.set(10)
-        self.cd.pack(fill="x")
         row = tk.Frame(c, bg=CARD); row.pack(anchor="w", pady=(10, 0))
         self.btn(row, "Save settings", self.save, primary=True)
         self.btn(row, "Save + restart", lambda: self.save(True))
@@ -208,7 +202,6 @@ class App(tk.Tk):
             "bFillWithBots": "true" if self.bots.get() == "on" else "false",
             "MinimumDeployedPlayersToStart": self.minp.get().strip() or "2",
             "MaxPlayers": self.maxp.get().strip() or "12",
-            "LobbyCountdownTime": str(self.cd.get()),
             "ServerRegion": "eu", "GamePort": "7777", "QueryPort": "7778",
             "bEnableUPnP": "true", "bCrossplay": "true"})
         self.say("Settings saved" + (" (unlocked)" if not self.pw_e.get().strip() else "") + ".")

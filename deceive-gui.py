@@ -569,10 +569,6 @@ input[type=range]{accent-color:var(--acc)}
   <label>Region</label>
   <select id="region"><option>eu</option><option>us-east</option><option>us-central</option>
   <option>us-west</option><option>oce</option><option>br</option><option>asia</option><option>me</option></select>
-  <label>Lobby countdown</label>
-  <div class="slider"><input type="range" id="cd" min="0" max="90" value="30"
-    oninput="document.getElementById('cdv').textContent=this.value+'s'">
-   <div class="big" id="cdv">30s</div></div>
   <div class="btns" style="margin-top:14px">
    <button onclick="saveQuick()">Save settings</button>
    <button class="ghost" onclick="saveQuick(true)">Save + restart</button>
@@ -616,7 +612,6 @@ async function saveNamePw(restart=false){
 async function saveQuick(restart=false){
  await post('/api/quick',{MODE:$('mode').value,BOTS:$('bots').value,
   MIN_PLAYERS:$('minp').value,MAX_PLAYERS:$('maxp').value,REGION:$('region').value});
- await post('/api/countdown',{seconds:+$('cd').value});
  toast('Settings saved');if(restart)act('restart');refresh()}
 async function kick(ip){if(confirm('Kick + block '+ip+'?')){
  await post('/api/kick',{ip});toast('Kicked '+ip);refresh()}}
@@ -667,8 +662,6 @@ async function refresh(){
    $('minp').value=st.MIN_PLAYERS;$('maxp').value=st.MAX_PLAYERS;
    $('region').value=st.REGION;
    ENTRIES=(await(await fetch('/api/settings')).json()).entries;
-   const cd=ENTRIES.find(e=>e.key==='LobbyCountdownTime');
-   if(cd){$('cd').value=cd.value;$('cdv').textContent=cd.value+'s'}
    renderSettings();firstLoad=false;
   }
  }catch(e){$('pilltext').textContent='panel offline?'}

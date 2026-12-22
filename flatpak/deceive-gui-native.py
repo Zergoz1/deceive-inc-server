@@ -188,12 +188,6 @@ class App(tk.Tk):
         self.bots.pack(fill="x", pady=(2, 6))
         self.minp = self.entry(c, "MIN PLAYERS TO START", "2")
         self.maxp = self.entry(c, "MAX PLAYERS", "12")
-        tk.Label(c, text="LOBBY COUNTDOWN (SECONDS)", bg=CARD, fg=MUT,
-                 font=F(8, True)).pack(anchor="w", pady=(10, 2))
-        self.cd = tk.Scale(c, from_=0, to=90, orient="horizontal", bg=CARD,
-                           fg=TXT, troughcolor="#0d1220", highlightthickness=0,
-                           activebackground=ACC)
-        self.cd.set(30); self.cd.pack(fill="x")
         row = tk.Frame(c, bg=CARD); row.pack(anchor="w", pady=(10, 0))
         self.btn(row, "Save settings", self.save_quick, primary=True)
         self.btn(row, "Save + restart", lambda: self.save_quick(True))
@@ -274,7 +268,6 @@ class App(tk.Tk):
         api("/api/quick", {"MODE": self.mode.get(), "BOTS": self.bots.get(),
                            "MIN_PLAYERS": self.minp.get(),
                            "MAX_PLAYERS": self.maxp.get()})
-        api("/api/countdown", {"seconds": int(self.cd.get())})
         messagebox.showinfo("Saved", "Settings saved. Restart to apply.")
         if restart:
             self.act("restart")
@@ -358,14 +351,6 @@ class App(tk.Tk):
             self.mode.set(st["MODE"]); self.bots.set(st["BOTS"])
             self.minp.delete(0, "end"); self.minp.insert(0, st["MIN_PLAYERS"])
             self.maxp.delete(0, "end"); self.maxp.insert(0, st["MAX_PLAYERS"])
-            ent = api("/api/settings")
-            if ent:
-                for e in ent["entries"]:
-                    if e["key"] == "LobbyCountdownTime":
-                        try:
-                            self.cd.set(int(e["value"]))
-                        except ValueError:
-                            pass
 
     def close(self):
         # Leave backend + game server running; just close the window.
