@@ -191,6 +191,11 @@ apply_config() {
     if [ ! -f "$packaged" ]; then
         packaged=$(find "$SERVER_DIR" -name 'TripwireServer.ini' -type f 2>/dev/null | head -n 1)
     fi
+    # Stripped/tiny config breaks browser advertisement: restore full
+    if [ -f "$CONFIG_FILE" ] && [ -f "$packaged" ] && [ "$(wc -c < "$CONFIG_FILE")" -lt 1000 ]; then
+        warn "Config was stripped/incomplete - restoring full packaged config."
+        cp "$packaged" "$CONFIG_FILE"
+    fi
     if [ ! -f "$CONFIG_FILE" ]; then
         if [ -n "$packaged" ] && [ -f "$packaged" ]; then
             cp "$packaged" "$CONFIG_FILE"

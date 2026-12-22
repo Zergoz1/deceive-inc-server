@@ -172,6 +172,16 @@ def config_entries():
     return entries
 
 def set_config(key, value):
+    # Seed full packaged config first; a stripped config hides the
+    # server from the browser.
+    packaged = DATA / "server" / "DeceiveInc" / "TripwireServer.ini"
+    try:
+        if packaged.exists() and (not CONFIG.exists()
+                                  or CONFIG.stat().st_size < 1000):
+            CONFIG.parent.mkdir(parents=True, exist_ok=True)
+            CONFIG.write_bytes(packaged.read_bytes())
+    except OSError:
+        pass
     try:
         lines = CONFIG.read_text(errors="replace").splitlines()
     except OSError:
