@@ -1,289 +1,1257 @@
-#!/usr/bin/env python3
-"""Deceive Inc. Server - Windows GUI (single-file, Tkinter).
-Installs the dedicated server via SteamCMD, configures it, starts/stops
-it, shows live log/status. Build to .exe with build-windows.bat.
-"""
-import math, os, random, re, socket, subprocess, sys, threading, time, urllib.request, zipfile
-from pathlib import Path
-import tkinter as tk
-from tkinter import ttk, messagebox
+"""Deceive Inc. Server - Windows-only control panel.
 
-APP = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) \
-    else Path(__file__).resolve().parent
-DATA = APP / "deceive-server-data"
-STEAMCMD = DATA / "steamcmd" / "steamcmd.exe"
-SERVER_DIR = DATA / "server"
-CONFIG_DIR = DATA / "config"
-CONFIG = CONFIG_DIR / "TripwireServer.ini"
-LOG = DATA / "server.log"
+This is a complete Windows rewrite. It uses Windows process creation,
+Windows Firewall (netsh), PowerShell COM UPnP, SteamCMD for Windows and
+the Windows dedicated-server executable. It intentionally refuses to run
+on any other operating system.
+
+Build the single-file executable with build-windows.bat.
+"""
+
+import ctypes
+import json
+import math
+import os
+import queue
+import random
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+import zipfile
+from pathlib import Path
+
+import tkinter as tk
+from tkinter import messagebox, ttk
+
+
+WINDOWS_BUILD = "Windows-only rewrite"
+CREATE_NO_WINDOW = 0x08000000
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+STEAMCMD_URL = "https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip"
+GAME_PORT = 7777
+QUERY_PORT = 7778
+
 BG, CARD, LINE, TXT, MUT = "#0b0e14", "#141a26", "#26314a", "#e8ecf4", "#8b96b0"
 ACC, ACC2, OK, BAD, CYAN = "#ffb347", "#ff7847", "#3ddc84", "#ff5470", "#4dd8ff"
-UI_SCALE = 1.0
-def F(size, bold=False):
-    return ("Segoe UI", -round(size * 2.0 * UI_SCALE), "bold" if bold else "normal")
 
-def find_binary():
-    for p in SERVER_DIR.rglob("DeceiveIncServer*.exe"):
-        return p
-    return None
 
-def read_config():
-    vals = {}
-    if CONFIG.exists():
-        for line in CONFIG.read_text(errors="ignore").splitlines():
-            m = re.match(r"\s*([^=;#]+?)\s*=\s*(.*)", line)
-            if m: vals[m.group(1).strip()] = m.group(2).strip()
-    return vals
+def require_windows():
+    if sys.platform != "win32":
+        raise SystemExit(
+            "Deceive Inc. Server for Windows only runs on Windows. "
+            "Use DeceiveIncServer.exe on a Windows PC."
+        )
 
-def write_config(updates):
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    text = CONFIG.read_text(errors="ignore") if CONFIG.exists() else ""
-    for key, val in updates.items():
-        pat = re.compile(rf"(?m)^(\s*{re.escape(key)}\s*=).*$")
-        if pat.search(text):
-            text = pat.sub(rf"\g<1> {val}", text, count=1)
+
+def app_folder():
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
+def font(size, bold=False):
+    return ("Segoe UI", -round(size * 2.0), "bold" if bold else "normal")
+
+
+def valid_ipv4(value):
+    parts = str(value).split(".")
+    return len(parts) == 4 and all(
+        part.isdigit() and 0 <= int(part) <= 255 for part in parts
+    )
+
+
+class ServerManager:
+    """All Windows server operations, separated from the Tk interface."""
+
+    DEFAULT_SETTINGS = {
+        "server_name": "Deceive Inc. Server",
+        "password": "",
+        "mode": "Solo",
+        "bots": "off",
+        "min_players": "2",
+        "max_players": "12",
+        "region": "eu",
+    }
+
+    def __init__(self, root=None):
+        self.root = Path(root) if root else app_folder()
+        self.data = self.root / "deceive-server-data"
+        self.steamcmd_dir = self.data / "steamcmd"
+        self.steamcmd = self.steamcmd_dir / "steamcmd.exe"
+        self.server_dir = self.data / "server"
+        self.config_dir = self.data / "config"
+        self.config = self.config_dir / "TripwireServer.ini"
+        self.settings_file = self.data / "settings.json"
+        self.log_file = self.data / "server.log"
+        self.old_log_file = self.data / "server.log.old"
+        self.pid_file = self.data / "server.pid"
+        self.blocked_file = self.data / "blocked-ips.txt"
+        self.proc = None
+        self.job_proc = None
+        self.started_at = None
+        self._lock = threading.Lock()
+
+    # ---------- paths, settings and config ----------
+
+    def ensure_dirs(self):
+        for folder in (
+            self.data,
+            self.steamcmd_dir,
+            self.server_dir,
+            self.config_dir,
+        ):
+            folder.mkdir(parents=True, exist_ok=True)
+
+    def find_binary(self):
+        if not self.server_dir.exists():
+            return None
+        preferred = (
+            "DeceiveIncServer-Win64-Shipping.exe",
+            "DeceiveIncServer.exe",
+        )
+        for name in preferred:
+            matches = sorted(self.server_dir.rglob(name))
+            if matches:
+                return matches[0]
+        matches = [
+            path
+            for path in sorted(self.server_dir.rglob("DeceiveIncServer*.exe"))
+            if "steamcmd" not in str(path).lower()
+        ]
+        return matches[0] if matches else None
+
+    def is_installed(self):
+        return self.find_binary() is not None
+
+    def load_settings(self):
+        settings = dict(self.DEFAULT_SETTINGS)
+        try:
+            saved = json.loads(self.settings_file.read_text(encoding="utf-8"))
+            if isinstance(saved, dict):
+                for key in settings:
+                    if key in saved:
+                        settings[key] = str(saved[key])
+        except (OSError, ValueError):
+            pass
+        if not settings["server_name"].strip():
+            settings["server_name"] = self.DEFAULT_SETTINGS["server_name"]
+        if settings["mode"] not in ("Solo", "Duo", "Trio"):
+            settings["mode"] = "Solo"
+        if settings["bots"] not in ("off", "on"):
+            settings["bots"] = "off"
+        return settings
+
+    def save_settings(self, settings):
+        clean = dict(self.DEFAULT_SETTINGS)
+        for key in clean:
+            if key in settings:
+                clean[key] = str(settings[key]).strip()
+        if not clean["server_name"]:
+            clean["server_name"] = self.DEFAULT_SETTINGS["server_name"]
+        self.ensure_dirs()
+        self.settings_file.write_text(
+            json.dumps(clean, indent=2) + "\n", encoding="utf-8"
+        )
+        return clean
+
+    def packaged_config(self):
+        direct = self.server_dir / "DeceiveInc" / "TripwireServer.ini"
+        if direct.exists():
+            return direct
+        if self.server_dir.exists():
+            matches = sorted(self.server_dir.rglob("TripwireServer.ini"))
+            for match in matches:
+                if match.resolve() != self.config.resolve():
+                    return match
+        return None
+
+    def seed_config(self):
+        """Restore the full packaged config if the live one is stripped."""
+        self.ensure_dirs()
+        packaged = self.packaged_config()
+        if packaged and (
+            not self.config.exists() or self.config.stat().st_size < 1000
+        ):
+            shutil.copyfile(packaged, self.config)
+            return True
+        return False
+
+    def read_config(self):
+        values = {}
+        try:
+            lines = self.config.read_text(
+                encoding="utf-8", errors="replace"
+            ).splitlines()
+        except OSError:
+            return values
+        for line in lines:
+            match = re.match(r"\s*([^=;#]+?)\s*=\s*(.*)", line)
+            if match:
+                values[match.group(1).strip()] = match.group(2).strip()
+        return values
+
+    def write_config(self, updates):
+        self.seed_config()
+        try:
+            lines = self.config.read_text(
+                encoding="utf-8", errors="replace"
+            ).splitlines()
+        except OSError:
+            lines = []
+
+        for key, value in updates.items():
+            pattern = re.compile(rf"^\s*{re.escape(key)}\s*=")
+            replaced = False
+            new_lines = []
+            for line in lines:
+                if pattern.match(line):
+                    if not replaced:
+                        new_lines.append(f"{key}={value}")
+                        replaced = True
+                    # Drop duplicate keys; duplicates can confuse the game.
+                    continue
+                new_lines.append(line)
+            lines = new_lines
+            if not replaced:
+                lines.append(f"{key}={value}")
+
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+        if self.config.exists():
+            shutil.copyfile(
+                self.config, self.config_dir / "TripwireServer.ini.bak"
+            )
+        self.config.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def apply_settings(self, settings=None):
+        settings = self.save_settings(settings or self.load_settings())
+        self.write_config(
+            {
+                "ServerName": settings["server_name"],
+                "Password": settings["password"],
+                "GameMode": settings["mode"],
+                "bFillWithBots": "true" if settings["bots"] == "on" else "false",
+                "MinimumDeployedPlayersToStart": settings["min_players"] or "2",
+                "MaxPlayers": settings["max_players"] or "12",
+                "ServerRegion": settings["region"] or "eu",
+                "GamePort": str(GAME_PORT),
+                "QueryPort": str(QUERY_PORT),
+                "bEnableUPnP": "true",
+                "bCrossplay": "true",
+            }
+        )
+        return settings
+
+    # ---------- Windows process handling ----------
+
+    def is_admin(self):
+        require_windows()
+        try:
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            return False
+
+    def _pid_from_file(self):
+        try:
+            return int(self.pid_file.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            return None
+
+    def process_exists(self, pid):
+        require_windows()
+        if not pid:
+            return False
+        process_query_limited_information = 0x1000
+        still_active = 259
+        handle = ctypes.windll.kernel32.OpenProcess(
+            process_query_limited_information, False, int(pid)
+        )
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            ok = ctypes.windll.kernel32.GetExitCodeProcess(
+                handle, ctypes.byref(exit_code)
+            )
+            return bool(ok and exit_code.value == still_active)
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+
+    def running_pid(self):
+        if self.proc is not None:
+            if self.proc.poll() is None:
+                return self.proc.pid
+            self.proc = None
+            self.started_at = None
+        pid = self._pid_from_file()
+        if pid and self.process_exists(pid):
+            return pid
+        return None
+
+    def is_running(self):
+        return self.running_pid() is not None
+
+    def _creation_flags(self):
+        return CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+
+    def install(self, report):
+        require_windows()
+        with self._lock:
+            self.ensure_dirs()
+            if not self.steamcmd.exists():
+                report("Downloading SteamCMD for Windows...")
+                archive = self.data / "steamcmd.zip"
+                urllib.request.urlretrieve(STEAMCMD_URL, archive)
+                self._extract_zip_safely(archive, self.steamcmd_dir)
+                archive.unlink(missing_ok=True)
+            if not self.steamcmd.exists():
+                raise RuntimeError("SteamCMD download did not produce steamcmd.exe")
+
+            report("Installing/updating the Windows dedicated server (app 5007710)...")
+            command = [
+                str(self.steamcmd),
+                "+force_install_dir",
+                str(self.server_dir),
+                "+login",
+                "anonymous",
+                "+app_update",
+                "5007710",
+                "validate",
+                "+quit",
+            ]
+            self.job_proc = subprocess.Popen(
+                command,
+                cwd=str(self.steamcmd_dir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=self._creation_flags(),
+            )
+            try:
+                if self.job_proc.stdout:
+                    for line in self.job_proc.stdout:
+                        report(line.rstrip())
+                return_code = self.job_proc.wait()
+            finally:
+                self.job_proc = None
+            if return_code != 0:
+                raise RuntimeError(f"SteamCMD failed with exit code {return_code}")
+            if not self.find_binary():
+                raise RuntimeError(
+                    "SteamCMD finished but the Windows server executable was not found"
+                )
+            self.seed_config()
+            self.apply_settings()
+            report("Install complete. Press Start.")
+            return True
+
+    def _extract_zip_safely(self, archive, destination):
+        destination = destination.resolve()
+        with zipfile.ZipFile(archive) as bundle:
+            for member in bundle.infolist():
+                target = (destination / member.filename).resolve()
+                if destination not in target.parents and target != destination:
+                    raise RuntimeError("SteamCMD archive contained an unsafe path")
+            bundle.extractall(destination)
+
+    def start(self, report):
+        require_windows()
+        pid = self.running_pid()
+        if pid:
+            report(f"Server is already running (PID {pid}).")
+            return pid
+        binary = self.find_binary()
+        if not binary:
+            raise RuntimeError("Server is not installed. Press Install / update first.")
+        self.ensure_dirs()
+        self.seed_config()
+        self.apply_settings()
+        if self.log_file.exists():
+            shutil.copyfile(self.log_file, self.old_log_file)
+        log_handle = open(self.log_file, "ab")
+        try:
+            self.proc = subprocess.Popen(
+                [
+                    str(binary),
+                    "DeceiveInc",
+                    f"-TripwireServerConfig={self.config}",
+                    "-log",
+                ],
+                cwd=str(binary.parent),
+                stdin=subprocess.PIPE,
+                stdout=log_handle,
+                stderr=subprocess.STDOUT,
+                creationflags=self._creation_flags(),
+            )
+        finally:
+            log_handle.close()
+        self.started_at = time.time()
+        self.pid_file.write_text(str(self.proc.pid), encoding="utf-8")
+        report(f"Started Windows server (PID {self.proc.pid}).")
+        report("Join from the in-game server browser, region EU.")
+        return self.proc.pid
+
+    def stop(self, report):
+        require_windows()
+        pid = self.running_pid()
+        if not pid:
+            report("Server is not running.")
+            self.pid_file.unlink(missing_ok=True)
+            return False
+        report(f"Stopping server (PID {pid})...")
+        if self.proc is not None and self.proc.poll() is None:
+            try:
+                if self.proc.stdin:
+                    self.proc.stdin.write(b"quit\n")
+                    self.proc.stdin.flush()
+            except (BrokenPipeError, OSError):
+                pass
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait(timeout=5)
         else:
-            text += f"\n{key} = {val}\n"
-    CONFIG.write_text(text)
+            subprocess.run(
+                ["taskkill.exe", "/PID", str(pid), "/T", "/F"],
+                capture_output=True,
+                text=True,
+                creationflags=CREATE_NO_WINDOW,
+                timeout=15,
+            )
+        self.proc = None
+        self.started_at = None
+        self.pid_file.unlink(missing_ok=True)
+        report("Server stopped.")
+        return True
+
+    def restart(self, report):
+        self.stop(report)
+        time.sleep(1)
+        return self.start(report)
+
+    def cancel_job(self):
+        if self.job_proc is not None and self.job_proc.poll() is None:
+            self.job_proc.terminate()
+            return True
+        return False
+
+    # ---------- log, peers and blocked list ----------
+
+    def log_tail(self, count=60):
+        try:
+            return self.log_file.read_text(
+                encoding="utf-8", errors="replace"
+            ).splitlines()[-count:]
+        except OSError:
+            return []
+
+    def log_info(self):
+        info = {
+            "map": None,
+            "state": None,
+            "faction": None,
+            "botfill": None,
+            "joins": 0,
+        }
+        try:
+            text = self.log_file.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return info
+        maps = re.findall(r"LoadMap\(/Game/Levels/[^)]+", text)
+        if maps:
+            info["map"] = maps[-1].split("/")[-1]
+        states = re.findall(r"Match State Changed from (\w+) to (\w+)", text)
+        if states:
+            info["state"] = f"{states[-1][0]} -> {states[-1][1]}"
+        factions = re.findall(r"FactionSize : \[(\d+)\], nbr Teams : \[(\d+)\]", text)
+        if factions:
+            info["faction"] = f"{factions[-1][0]} per team, {factions[-1][1]} teams"
+        botfill = re.findall(r"botfill mode to \[(TRUE|FALSE)\]", text)
+        if botfill:
+            info["botfill"] = "bots ON" if botfill[-1] == "TRUE" else "bots OFF"
+        info["joins"] = text.count("NotifyAcceptingConnection")
+        return info
+
+    def peers_from_log(self):
+        peers = {}
+        last_endpoint = None
+        try:
+            lines = self.log_file.read_text(
+                encoding="utf-8", errors="replace"
+            ).splitlines()
+        except OSError:
+            return []
+        for line in lines:
+            accepted = re.search(
+                r"NotifyAcceptingConnection accepted from: ([0-9.]+):(\d+)", line
+            )
+            if accepted:
+                last_endpoint = f"{accepted.group(1)}:{accepted.group(2)}"
+                peers.setdefault(last_endpoint, last_endpoint)
+                continue
+            login = re.search(r"Login request:.*?[?&]Name=([^ ?]+)", line)
+            if login and last_endpoint:
+                peers[last_endpoint] = f"{login.group(1)} ({last_endpoint})"
+                continue
+            left = re.search(
+                r"(?:UChannel::Close|CloseBunch|Disconnect|Disconnected|"
+                r"RemoveClientConnection|ConnectionLost|NotifyClientDisconnect|"
+                r"Client disconnected).*?([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+):(\d+)",
+                line,
+                re.IGNORECASE,
+            )
+            if left:
+                peers.pop(f"{left.group(1)}:{left.group(2)}", None)
+        return sorted(peers.values())
+
+    def blocked_ips(self):
+        try:
+            values = self.blocked_file.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+        result = []
+        for value in values:
+            value = value.strip()
+            if valid_ipv4(value) and value not in result:
+                result.append(value)
+        return result
+
+    def _write_blocked(self, values):
+        self.ensure_dirs()
+        unique = []
+        for value in values:
+            if valid_ipv4(value) and value not in unique:
+                unique.append(value)
+        self.blocked_file.write_text(
+            "".join(f"{value}\n" for value in unique), encoding="utf-8"
+        )
+
+    # ---------- Windows Firewall and UPnP ----------
+
+    def _powershell(self, script):
+        require_windows()
+        return subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                script,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=CREATE_NO_WINDOW,
+            timeout=60,
+        )
+
+    def _netsh(self, arguments, elevate_on_failure=True):
+        require_windows()
+        command = ["netsh.exe", "advfirewall", "firewall"] + list(arguments)
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=CREATE_NO_WINDOW,
+            timeout=60,
+        )
+        if result.returncode == 0 or not elevate_on_failure or self.is_admin():
+            return result
+        argument_text = " ".join(
+            "'" + str(part).replace("'", "''") + "'"
+            for part in ["advfirewall", "firewall"] + list(arguments)
+        )
+        script = (
+            "$p = Start-Process -FilePath 'netsh.exe' "
+            f"-ArgumentList {argument_text} -Verb RunAs -Wait -PassThru; "
+            "exit $p.ExitCode"
+        )
+        return self._powershell(script)
+
+    def open_firewall_ports(self, report):
+        success = True
+        for port in (GAME_PORT, QUERY_PORT):
+            name = f"Deceive Inc Server UDP {port}"
+            self._netsh(
+                ["delete", "rule", f"name={name}"],
+                elevate_on_failure=False,
+            )
+            result = self._netsh(
+                [
+                    "add",
+                    "rule",
+                    f"name={name}",
+                    "dir=in",
+                    "action=allow",
+                    "protocol=UDP",
+                    f"localport={port}",
+                    "profile=any",
+                ]
+            )
+            ok = result.returncode == 0
+            success = success and ok
+            report(
+                f"Windows Firewall UDP {port}: "
+                + ("allowed" if ok else "failed; approve the Administrator prompt")
+            )
+        return success
+
+    def _block_rule_name(self, ip):
+        return f"Deceive Inc Block {ip}"
+
+    def block_ip(self, ip, report, record=True):
+        if not valid_ipv4(ip):
+            raise ValueError("Invalid IP address")
+        name = self._block_rule_name(ip)
+        self._netsh(["delete", "rule", f"name={name}"], elevate_on_failure=False)
+        result = self._netsh(
+            [
+                "add",
+                "rule",
+                f"name={name}",
+                "dir=in",
+                "action=block",
+                "protocol=UDP",
+                f"localport={GAME_PORT}",
+                f"remoteip={ip}",
+                "profile=any",
+            ]
+        )
+        if result.returncode != 0:
+            report(f"Block failed for {ip}; approve the Administrator prompt.")
+            return False
+        if record:
+            self._write_blocked(self.blocked_ips() + [ip])
+        report(f"Blocked {ip}. They cannot rejoin until unblocked.")
+        return True
+
+    def unblock_ip(self, ip, report):
+        if not valid_ipv4(ip):
+            raise ValueError("Invalid IP address")
+        result = self._netsh(
+            ["delete", "rule", f"name={self._block_rule_name(ip)}"]
+        )
+        self._write_blocked([value for value in self.blocked_ips() if value != ip])
+        if result.returncode == 0:
+            report(f"Unblocked {ip}.")
+            return True
+        report(f"Removed {ip} from the list, but Windows Firewall rule deletion failed.")
+        return False
+
+    def kick_ip(self, ip, name, report):
+        if not valid_ipv4(ip):
+            raise ValueError("Invalid IP address")
+        safe_name = re.sub(r"[^A-Za-z0-9_\-]", "", name or "")
+        if self.proc is not None and self.proc.poll() is None and self.proc.stdin:
+            try:
+                self.proc.stdin.write(f"kick {safe_name or ip}\n".encode())
+                self.proc.stdin.flush()
+            except (BrokenPipeError, OSError):
+                pass
+        report(f"Kicking {safe_name or ip}; temporary Windows Firewall drop for 15 seconds.")
+        if not self.block_ip(ip, report, record=False):
+            return False
+
+        def remove_temporary_block():
+            time.sleep(15)
+            self._netsh(
+                ["delete", "rule", f"name={self._block_rule_name(ip)}"],
+                elevate_on_failure=False,
+            )
+            report(f"Temporary kick block removed for {ip}; they can rejoin.")
+
+        threading.Thread(target=remove_temporary_block, daemon=True).start()
+        return True
+
+    def lan_ip(self):
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            probe.connect(("8.8.8.8", 80))
+            return probe.getsockname()[0]
+        except OSError:
+            try:
+                return socket.gethostbyname(socket.gethostname())
+            except OSError:
+                return None
+        finally:
+            probe.close()
+
+    def upnp_forward(self, report):
+        lan = self.lan_ip()
+        if not lan or not valid_ipv4(lan):
+            report("UPnP failed: could not find this PC's LAN IPv4 address.")
+            return False
+        script = (
+            "$ErrorActionPreference='Stop';"
+            "$nat=New-Object -ComObject HNetCfg.NATUPnP;"
+            "$maps=$nat.StaticPortMappingCollection;"
+            f"foreach($port in @({GAME_PORT},{QUERY_PORT})){{"
+            "try{$maps.Remove($port,'UDP')}catch{};"
+            f"$maps.Add($port,'UDP',$port,'{lan}',$true,'Deceive Inc Server')"
+            "}"
+        )
+        result = self._powershell(script)
+        if result.returncode == 0:
+            report(f"UPnP forwarded UDP {GAME_PORT} and {QUERY_PORT} to {lan}.")
+            return True
+        report("UPnP failed. Enable UPnP on the router or forward UDP 7777 and 7778 manually.")
+        return False
+
+    def upnp_remove(self, report):
+        script = (
+            "$nat=New-Object -ComObject HNetCfg.NATUPnP;"
+            "$maps=$nat.StaticPortMappingCollection;"
+            f"foreach($port in @({GAME_PORT},{QUERY_PORT})){{"
+            "try{$maps.Remove($port,'UDP')}catch{}}"
+        )
+        result = self._powershell(script)
+        report("UPnP mappings removed." if result.returncode == 0 else "UPnP removal was not confirmed.")
+        return result.returncode == 0
+
+    def fix_everything(self, report):
+        report("FIX EVERYTHING: settings, UPnP, Windows Firewall, then restart...")
+        self.apply_settings()
+        self.upnp_forward(report)
+        self.open_firewall_ports(report)
+        if self.is_running():
+            self.restart(report)
+        else:
+            self.start(report)
+        report("FIX EVERYTHING finished.")
+        return True
+
+    def uninstall(self, report):
+        require_windows()
+        self.cancel_job()
+        self.stop(report)
+        for ip in self.blocked_ips():
+            self._netsh(
+                ["delete", "rule", f"name={self._block_rule_name(ip)}"],
+                elevate_on_failure=False,
+            )
+        for port in (GAME_PORT, QUERY_PORT):
+            self._netsh(
+                ["delete", "rule", f"name=Deceive Inc Server UDP {port}"],
+                elevate_on_failure=False,
+            )
+        self.upnp_remove(report)
+        shutil.rmtree(self.data, ignore_errors=True)
+        report("Uninstalled. Server files, config, firewall rules and UPnP mappings were removed.")
+        report("The Windows executable itself was kept.")
+        return True
 
 
 class App(tk.Tk):
-    def __init__(self):
+    def __init__(self, manager=None):
+        require_windows()
         super().__init__()
-        self.title("Deceive Inc. Server - Control Panel")
-        self.geometry("980x680"); self.minsize(820, 560)
+        self.manager = manager or ServerManager()
+        self.messages = queue.Queue()
+        self.busy = False
+        self._peer_signature = None
+        self._blocked_signature = None
+        self._log_signature = None
+        self._after_ids = set()
+        self.title("Deceive Inc. Server - Windows Control Panel")
+        self.geometry("1080x820")
+        self.minsize(860, 600)
         self.configure(bg=BG)
-        self.proc = None
-        self.build(); self.refresh()
-        self.after(2000, self.tick)
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.build()
+        self.refresh()
+        self._schedule(250, self.pump_messages)
+        self._schedule(2000, self.tick)
+
+    def _schedule(self, delay, callback):
+        identifier = self.after(delay, callback)
+        self._after_ids.add(identifier)
+        return identifier
+
+    def destroy(self):
+        for identifier in list(getattr(self, "_after_ids", ())):
+            try:
+                self.after_cancel(identifier)
+            except tk.TclError:
+                pass
+        self._after_ids = set()
+        super().destroy()
+
+    # ---------- interface helpers ----------
 
     def card(self, parent, title):
-        f = tk.Frame(parent, bg=CARD, highlightbackground=LINE,
-                     highlightthickness=1, padx=14, pady=12)
-        tk.Label(f, text=title, bg=CARD, fg=ACC, font=F(11, True)).pack(anchor="w", pady=(0, 10))
-        return f
+        frame = tk.Frame(
+            parent, bg=CARD, highlightbackground=LINE, highlightthickness=1,
+            padx=14, pady=12,
+        )
+        tk.Label(frame, text=title, bg=CARD, fg=ACC, font=font(11, True)).pack(
+            anchor="w", pady=(0, 10)
+        )
+        return frame
 
-    def btn(self, parent, text, cmd, primary=False):
-        bg = ACC if primary else "#1a2233"
-        fg = "#1a1206" if primary else TXT
-        b = tk.Button(parent, text=text, command=cmd, bg=bg, fg=fg,
-                      activebackground=ACC2, activeforeground="#fff",
-                      relief="flat", font=F(10, True), padx=14, pady=8, cursor="hand2")
-        b.pack(side="left", padx=(0, 8), pady=4)
-        b.bind("<Enter>", lambda e: b.config(bg=ACC2 if primary else "#26314a"))
-        b.bind("<Leave>", lambda e: b.config(bg=bg))
-        return b
+    def button(self, parent, text, command, primary=False, danger=False):
+        background = ACC if primary else ("#c81e3a" if danger else "#1a2233")
+        foreground = "#1a1206" if primary else TXT
+        widget = tk.Button(
+            parent, text=text, command=command, bg=background, fg=foreground,
+            activebackground=ACC2, activeforeground="#fff", relief="flat",
+            font=font(10, True), padx=14, pady=8, cursor="hand2",
+        )
+        widget.pack(side="left", padx=(0, 8), pady=4)
+        widget.bind("<Enter>", lambda _event: widget.config(bg=ACC2 if primary else "#26314a"))
+        widget.bind("<Leave>", lambda _event: widget.config(bg=background))
+        return widget
 
     def entry(self, parent, label, value=""):
-        tk.Label(parent, text=label, bg=CARD, fg=MUT, font=F(8, True)).pack(anchor="w", pady=(8, 2))
-        e = tk.Entry(parent, bg="#0d1220", fg=TXT, insertbackground=TXT, relief="flat", font=F(11))
-        e.insert(0, value); e.pack(fill="x", ipady=6)
-        return e
+        tk.Label(parent, text=label, bg=CARD, fg=MUT, font=font(8, True)).pack(
+            anchor="w", pady=(8, 2)
+        )
+        widget = tk.Entry(
+            parent, bg="#0d1220", fg=TXT, insertbackground=TXT,
+            relief="flat", font=font(11),
+        )
+        widget.insert(0, value)
+        widget.pack(fill="x", ipady=6)
+        return widget
 
     def build(self):
+        settings = self.manager.load_settings()
         self.banner = tk.Canvas(self, height=74, bg="#0d1220", highlightthickness=0)
         self.banner.pack(fill="x")
-        self.orbs = [{"x": random.uniform(0, 980), "y": random.uniform(6, 68),
-                      "r": random.uniform(2, 26), "vx": random.uniform(-.7, .7),
-                      "vy": random.uniform(-.25, .25),
-                      "c": random.choice(["#ffb347", "#ff7847", "#4dd8ff", "#ff5470"])}
-                     for _ in range(34)]
-        self.t0 = time.time(); self.animate_banner()
-        head = tk.Frame(self, bg=BG); head.pack(fill="x", padx=18, pady=(16, 8))
-        tk.Label(head, text=" DECEIVE INC. SERVER", bg=BG, fg=TXT, font=F(20, True)).pack(side="left")
-        self.pill = tk.Label(head, text="* checking...", bg=CARD, fg=MUT, font=F(11, True), padx=14, pady=6)
+        self.orbs = [
+            {
+                "x": random.uniform(0, 980),
+                "y": random.uniform(6, 68),
+                "r": random.uniform(2, 26),
+                "vx": random.uniform(-0.7, 0.7),
+                "vy": random.uniform(-0.25, 0.25),
+                "c": random.choice(["#ffb347", "#ff7847", "#4dd8ff", "#ff5470"]),
+            }
+            for _ in range(34)
+        ]
+        self.started = time.time()
+        self.animate_banner()
+
+        head = tk.Frame(self, bg=BG)
+        head.pack(fill="x", padx=18, pady=(16, 8))
+        tk.Label(head, text=" DECEIVE INC. SERVER", bg=BG, fg=TXT,
+                 font=font(20, True)).pack(side="left")
+        self.pill = tk.Label(
+            head, text="* checking...", bg=CARD, fg=MUT,
+            font=font(11, True), padx=14, pady=6,
+        )
         self.pill.pack(side="right")
-        self.subtitle = tk.Label(self, text="", bg=BG, fg=MUT, font=F(10))
+        self.subtitle = tk.Label(self, text="", bg=BG, fg=MUT, font=font(10))
         self.subtitle.pack(anchor="w", padx=18)
-        tk.Label(self, text="Disclaimer: unofficial tool - things may not work correctly, do not expect everything to work.",
-                 bg=BG, fg="#e0a030", font=F(8), wraplength=900, justify="left").pack(anchor="w", padx=18, pady=(2, 6))
-        main = tk.Frame(self, bg=BG); main.pack(fill="both", expand=True, padx=18, pady=12)
-        left = tk.Frame(main, bg=BG); left.pack(side="left", fill="both", expand=True)
-        right = tk.Frame(main, bg=BG); right.pack(side="right", fill="both", expand=True, padx=(14, 0))
-        c = self.card(left, ">  SERVER CONTROL"); c.pack(fill="x", pady=(0, 12))
-        row = tk.Frame(c, bg=CARD); row.pack(anchor="w")
-        self.btn(row, "> Start", self.start, primary=True)
-        self.btn(row, "# Stop", self.stop)
-        self.btn(row, "@ Restart", self.restart)
-        self.btn(row, "v Install / update", self.install)
-        row2 = tk.Frame(c, bg=CARD); row2.pack(anchor="w")
-        self.btn(row2, "! FIX EVERYTHING", self.fixall, primary=True)
-        self.btn(row2, " UPnP forward", self.upnp)
-        self.btn(row2, " Firewall ports", self.firewall)
-        self.btn(row2, "Uninstall everything", self.uninstall)
-        self.job = tk.Text(c, height=7, bg="#080b11", fg="#a9c7a9", relief="flat", font=("Consolas", 9), wrap="word")
-        self.job.pack(fill="x", pady=(10, 0))
-        c = self.card(left, "  LIVE STATUS"); c.pack(fill="x", pady=(0, 12))
-        self.live = tk.Label(c, text="...", bg=CARD, fg=TXT, justify="left", font=F(11), anchor="w")
+        tk.Label(
+            self,
+            text=(
+                "Disclaimer: unofficial tool - things may not work correctly, "
+                "do not expect everything to work."
+            ),
+            bg=BG, fg="#e0a030", font=font(8), wraplength=950, justify="left",
+        ).pack(anchor="w", padx=18, pady=(2, 6))
+
+        wrap = tk.Frame(self, bg=BG)
+        wrap.pack(fill="both", expand=True)
+        canvas = tk.Canvas(wrap, bg=BG, highlightthickness=0)
+        scrollbar = tk.Scrollbar(wrap, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        main = tk.Frame(canvas, bg=BG, padx=18, pady=12)
+        window = canvas.create_window((0, 0), window=main, anchor="nw")
+        main.bind(
+            "<Configure>",
+            lambda _event: canvas.configure(scrollregion=canvas.bbox("all")),
+        )
+        canvas.bind(
+            "<Configure>",
+            lambda event: canvas.itemconfig(window, width=event.width),
+        )
+        canvas.bind_all(
+            "<MouseWheel>",
+            lambda event: canvas.yview_scroll(int(-event.delta / 120), "units"),
+        )
+        left = tk.Frame(main, bg=BG)
+        left.pack(side="left", fill="both", expand=True)
+        right = tk.Frame(main, bg=BG)
+        right.pack(side="right", fill="both", expand=True, padx=(14, 0))
+
+        card = self.card(left, ">  SERVER CONTROL")
+        card.pack(fill="x", pady=(0, 12))
+        row = tk.Frame(card, bg=CARD)
+        row.pack(anchor="w")
+        self.button(row, "> Start", lambda: self.run_job(self.manager.start), primary=True)
+        self.button(row, "# Stop", lambda: self.run_job(self.manager.stop))
+        self.button(row, "@ Restart", lambda: self.run_job(self.manager.restart))
+        self.button(row, "v Install / update", lambda: self.run_job(self.manager.install))
+        row = tk.Frame(card, bg=CARD)
+        row.pack(anchor="w")
+        self.button(row, "! FIX EVERYTHING", lambda: self.run_job(self.manager.fix_everything), primary=True)
+        self.button(row, "UPnP forward", lambda: self.run_job(self.manager.upnp_forward))
+        self.button(row, "Firewall ports", lambda: self.run_job(self.manager.open_firewall_ports))
+        self.console = tk.Text(
+            card, height=8, bg="#080b11", fg="#a9c7a9", relief="flat",
+            font=("Consolas", 11), wrap="word",
+        )
+        self.console.pack(fill="x", pady=(10, 0))
+        row = tk.Frame(card, bg=CARD)
+        row.pack(anchor="w")
+        self.button(row, "Clear console", self.clear_console)
+        self.button(row, "Uninstall everything", self.uninstall, danger=True)
+
+        card = self.card(left, "  LIVE STATUS")
+        card.pack(fill="x", pady=(0, 12))
+        self.live = tk.Label(
+            card, text="...", bg=CARD, fg=TXT, justify="left",
+            font=font(11), anchor="w",
+        )
         self.live.pack(fill="x")
-        c = self.card(left, "  CONNECTION"); c.pack(fill="both", expand=True)
-        self.conn = tk.Label(c, text="", bg=CARD, fg=TXT, justify="left", font=F(11), anchor="w")
-        self.conn.pack(fill="x")
-        cfg = read_config()
-        c = self.card(right, "  NAME & PASSWORD"); c.pack(fill="x", pady=(0, 12))
-        self.name_e = self.entry(c, "SERVER NAME", cfg.get("ServerName", "Deceive Inc. Server"))
-        self.pw_e = self.entry(c, "PASSWORD (EMPTY = UNLOCKED)", cfg.get("Password", ""))
-        row = tk.Frame(c, bg=CARD); row.pack(anchor="w", pady=(10, 0))
-        self.btn(row, "Save", self.save, primary=True)
-        self.btn(row, "Save + restart", lambda: self.save(True))
-        c = self.card(right, "  GAME SETTINGS"); c.pack(fill="x", pady=(0, 12))
-        tk.Label(c, text="MODE", bg=CARD, fg=MUT, font=F(8, True)).pack(anchor="w")
-        self.mode = ttk.Combobox(c, values=["Solo", "Duo", "Trio"], state="readonly")
-        self.mode.set(cfg.get("GameMode", "Solo")); self.mode.pack(fill="x", pady=(2, 6))
-        tk.Label(c, text="BOTS", bg=CARD, fg=MUT, font=F(8, True)).pack(anchor="w")
-        self.bots = ttk.Combobox(c, values=["off", "on"], state="readonly")
-        self.bots.set("on" if cfg.get("bFillWithBots") == "true" else "off"); self.bots.pack(fill="x", pady=(2, 6))
-        self.minp = self.entry(c, "MIN PLAYERS TO START", cfg.get("MinimumDeployedPlayersToStart", "2"))
-        self.maxp = self.entry(c, "MAX PLAYERS", cfg.get("MaxPlayers", "12"))
-        row = tk.Frame(c, bg=CARD); row.pack(anchor="w", pady=(10, 0))
-        self.btn(row, "Save settings", self.save, primary=True)
-        self.btn(row, "Save + restart", lambda: self.save(True))
-        c = self.card(right, "  SERVER LOG"); c.pack(fill="both", expand=True)
-        self.log = tk.Text(c, bg="#080b11", fg="#a9c7a9", relief="flat", font=("Consolas", 9), wrap="word")
+
+        card = self.card(left, "  CONNECTED PEERS")
+        card.pack(fill="both", expand=True)
+        self.peers = tk.Frame(card, bg=CARD)
+        self.peers.pack(fill="x")
+        tk.Label(card, text="BLOCKED IPS", bg=CARD, fg=MUT,
+                 font=font(8, True)).pack(anchor="w", pady=(10, 2))
+        self.blocked = tk.Frame(card, bg=CARD)
+        self.blocked.pack(fill="x")
+
+        card = self.card(right, "  CONNECTION")
+        card.pack(fill="x", pady=(0, 12))
+        self.connection = tk.Label(
+            card, text="", bg=CARD, fg=TXT, justify="left",
+            font=font(11), anchor="w",
+        )
+        self.connection.pack(fill="x")
+
+        card = self.card(right, "  NAME & PASSWORD")
+        card.pack(fill="x", pady=(0, 12))
+        self.name_entry = self.entry(card, "SERVER NAME", settings["server_name"])
+        self.password_entry = self.entry(
+            card, "PASSWORD (EMPTY = UNLOCKED)", settings["password"]
+        )
+        row = tk.Frame(card, bg=CARD)
+        row.pack(anchor="w", pady=(10, 0))
+        self.button(row, "Save", lambda: self.save(False), primary=True)
+        self.button(row, "Save + restart", lambda: self.save(True))
+
+        card = self.card(right, "  GAME SETTINGS")
+        card.pack(fill="x", pady=(0, 12))
+        tk.Label(card, text="MODE", bg=CARD, fg=MUT, font=font(8, True)).pack(anchor="w")
+        self.mode = ttk.Combobox(card, values=["Solo", "Duo", "Trio"], state="readonly")
+        self.mode.set(settings["mode"])
+        self.mode.pack(fill="x", pady=(2, 6))
+        tk.Label(card, text="BOTS", bg=CARD, fg=MUT, font=font(8, True)).pack(anchor="w")
+        self.bots = ttk.Combobox(card, values=["off", "on"], state="readonly")
+        self.bots.set(settings["bots"])
+        self.bots.pack(fill="x", pady=(2, 6))
+        self.min_entry = self.entry(card, "MIN PLAYERS TO START", settings["min_players"])
+        self.max_entry = self.entry(card, "MAX PLAYERS", settings["max_players"])
+        row = tk.Frame(card, bg=CARD)
+        row.pack(anchor="w", pady=(10, 0))
+        self.button(row, "Save settings", lambda: self.save(False), primary=True)
+        self.button(row, "Save + restart", lambda: self.save(True))
+
+        card = self.card(right, "  SERVER LOG")
+        card.pack(fill="both", expand=True)
+        self.log = tk.Text(
+            card, bg="#080b11", fg="#a9c7a9", relief="flat",
+            font=("Consolas", 11), wrap="word",
+        )
         self.log.pack(fill="both", expand=True)
 
     def animate_banner(self):
         try:
-            c = self.banner; w = max(c.winfo_width(), 400); c.delete("all")
-            t = time.time() - self.t0
-            for i, col in enumerate(["#1b2a4a", "#2a1e3f", "#12303a"]):
-                pts = []
-                for x in range(0, w + 40, 40):
-                    pts += [x, 38 + 20 * math.sin(x / 150 + t * (0.7 + i * 0.35) + i * 2)]
-                c.create_line(*pts, fill=col, width=26, smooth=True, capstyle="round")
-            for o in self.orbs:
-                o["x"] += o["vx"]; o["y"] += o["vy"]
-                if o["x"] < -30: o["x"] = w + 30
-                if o["x"] > w + 30: o["x"] = -30
-                if o["y"] < 2 or o["y"] > 72: o["vy"] *= -1
-                r = o["r"] * (0.75 + 0.25 * math.sin(t * 2 + o["x"] / 60))
-                c.create_oval(o["x"]-r, o["y"]-r, o["x"]+r, o["y"]+r, fill=o["c"], outline="", stipple="gray50")
-            c.create_text(18, 37, anchor="w", fill="#ffffff", font=F(17, True), text="  DECEIVE INC. SERVER")
-            c.create_text(w - 18, 37, anchor="e", fill="#ffb347", font=F(10, True), text="CONTROL PANEL")
-            self.after(33, self.animate_banner)
+            canvas = self.banner
+            width = max(canvas.winfo_width(), 400)
+            canvas.delete("all")
+            elapsed = time.time() - self.started
+            for index, colour in enumerate(["#1b2a4a", "#2a1e3f", "#12303a"]):
+                points = []
+                for x in range(0, width + 40, 40):
+                    points += [
+                        x,
+                        38 + 20 * math.sin(
+                            x / 150 + elapsed * (0.7 + index * 0.35) + index * 2
+                        ),
+                    ]
+                canvas.create_line(
+                    *points, fill=colour, width=26, smooth=True, capstyle="round"
+                )
+            for orb in self.orbs:
+                orb["x"] += orb["vx"]
+                orb["y"] += orb["vy"]
+                if orb["x"] < -30:
+                    orb["x"] = width + 30
+                if orb["x"] > width + 30:
+                    orb["x"] = -30
+                if orb["y"] < 2 or orb["y"] > 72:
+                    orb["vy"] *= -1
+                radius = orb["r"] * (0.75 + 0.25 * math.sin(elapsed * 2 + orb["x"] / 60))
+                canvas.create_oval(
+                    orb["x"] - radius, orb["y"] - radius,
+                    orb["x"] + radius, orb["y"] + radius,
+                    fill=orb["c"], outline="", stipple="gray50",
+                )
+            canvas.create_text(
+                18, 37, anchor="w", fill="#ffffff", font=font(17, True),
+                text="  DECEIVE INC. SERVER",
+            )
+            canvas.create_text(
+                width - 18, 37, anchor="e", fill=ACC, font=font(10, True),
+                text="WINDOWS CONTROL PANEL",
+            )
+            self._schedule(33, self.animate_banner)
         except tk.TclError:
             pass
 
-    def say(self, msg):
-        for w in (self.job, self.log):
-            w.insert("end", str(msg) + "\n"); w.see("end")
+    # ---------- actions ----------
 
-    def run_bg(self, fn):
-        threading.Thread(target=fn, daemon=True).start()
+    def report(self, message):
+        self.messages.put(str(message))
 
-    def install(self):
-        def job():
-            DATA.mkdir(parents=True, exist_ok=True)
-            if not STEAMCMD.exists():
-                self.say("Downloading SteamCMD...")
-                z = DATA / "steamcmd.zip"
-                urllib.request.urlretrieve("https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip", z)
-                (DATA / "steamcmd").mkdir(exist_ok=True)
-                zipfile.ZipFile(z).extractall(DATA / "steamcmd")
-            self.say("Installing/updating server (app 5007710, ~1 GB)...")
-            SERVER_DIR.mkdir(parents=True, exist_ok=True)
-            kw = {"creationflags": 0x08000000} if os.name == "nt" else {}
-            p = subprocess.Popen([str(STEAMCMD), "+force_install_dir", str(SERVER_DIR),
-                                  "+login", "anonymous", "+app_update", "5007710",
-                                  "validate", "+quit"], stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT, text=True, **kw)
-            for line in p.stdout: self.say(line.rstrip())
-            p.wait()
-            if not CONFIG.exists():
-                for cand in SERVER_DIR.rglob("TripwireServer.ini"):
-                    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-                    CONFIG.write_bytes(cand.read_bytes()); break
-            self.save(); self.say("Install done. Press Start."); self.refresh()
-        self.run_bg(job)
+    def pump_messages(self):
+        try:
+            while True:
+                message = self.messages.get_nowait()
+                if message == "__REFRESH__":
+                    self.refresh()
+                    continue
+                self.console.insert("end", message + "\n")
+                self.console.see("end")
+        except queue.Empty:
+            pass
+        self._schedule(250, self.pump_messages)
+
+    def run_job(self, function, *arguments):
+        if self.busy:
+            self.report("Another job is already running.")
+            return
+
+        self.busy = True
+        def worker():
+            try:
+                function(*arguments, self.report)
+            except Exception as error:
+                self.report(f"ERROR: {error}")
+            finally:
+                self.busy = False
+                self.messages.put("__REFRESH__")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def current_settings(self):
+        return {
+            "server_name": self.name_entry.get().strip() or "Deceive Inc. Server",
+            "password": self.password_entry.get().strip(),
+            "mode": self.mode.get(),
+            "bots": self.bots.get(),
+            "min_players": self.min_entry.get().strip() or "2",
+            "max_players": self.max_entry.get().strip() or "12",
+            "region": "eu",
+        }
 
     def save(self, restart=False):
-        write_config({
-            "ServerName": self.name_e.get().strip() or "Deceive Inc. Server",
-            "Password": self.pw_e.get().strip(),
-            "GameMode": self.mode.get(),
-            "bFillWithBots": "true" if self.bots.get() == "on" else "false",
-            "MinimumDeployedPlayersToStart": self.minp.get().strip() or "2",
-            "MaxPlayers": self.maxp.get().strip() or "12",
-            "ServerRegion": "eu", "GamePort": "7777", "QueryPort": "7778",
-            "bEnableUPnP": "true", "bCrossplay": "true"})
-        self.say("Settings saved" + (" (unlocked)" if not self.pw_e.get().strip() else "") + ".")
-        if restart: self.restart()
-
-    def start(self):
-        if self.proc and self.proc.poll() is None:
-            self.say("Already running."); return
-        binary = find_binary()
-        if not binary:
-            messagebox.showerror("Not installed", "Press Install / update first."); return
-        self.save(); DATA.mkdir(parents=True, exist_ok=True)
-        logf = open(LOG, "ab")
-        self.proc = subprocess.Popen([str(binary), f'-TripwireServerConfig="{CONFIG}"'],
-                                     cwd=str(binary.parent), stdout=logf, stderr=subprocess.STDOUT)
-        self.say(f"Started (PID {self.proc.pid}). Join via server browser, region EU.")
+        settings = self.manager.apply_settings(self.current_settings())
+        self.report(
+            "Settings saved"
+            + ("; server is unlocked (no password)." if not settings["password"] else ".")
+        )
+        if restart:
+            self.run_job(self.manager.restart)
         self.refresh()
 
-    def stop(self):
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
-            try: self.proc.wait(timeout=10)
-            except subprocess.TimeoutExpired: self.proc.kill()
-            self.say("Stopped.")
-        self.refresh()
-
-    def restart(self):
-        self.stop(); time.sleep(1); self.start()
-
-    def firewall(self):
-        for port in ("7777", "7778"):
-            r = subprocess.run(["netsh", "advfirewall", "firewall", "add", "rule",
-                                f"name=Deceive Inc Server {port}", "dir=in", "action=allow",
-                                "protocol=UDP", f"localport={port}"],
-                               capture_output=True, text=True)
-            self.say(f"Firewall UDP {port}: " + ("ok" if r.returncode == 0 else "FAILED - run as Administrator"))
-
-    def upnp(self):
-        lan = socket.gethostbyname(socket.gethostname())
-        ps = ("$n=New-Object -ComObject HNetCfg.NATUPnP;$m=$n.StaticPortMappingCollection;"
-              f"$m.Add(7777,'UDP',7777,'{lan}',$true,'Deceive Inc Server');"
-              f"$m.Add(7778,'UDP',7778,'{lan}',$true,'Deceive Inc Server')")
-        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True)
-        self.say("UPnP: " + (f"forwarded 7777/7778 to {lan}" if r.returncode == 0
-                             else "failed (router UPnP off?) - forward UDP 7777+7778 manually"))
+    def clear_console(self):
+        self.console.delete("1.0", "end")
 
     def uninstall(self):
-        import shutil
-        if messagebox.askyesno("Uninstall everything?",
-                "Stop the server and delete ALL server files and config? "
-                "The exe itself stays."):
-            self.stop()
-            shutil.rmtree(DATA, ignore_errors=True)
-            self.say("Uninstalled. Server files deleted.")
-            self.refresh()
+        if messagebox.askyesno(
+            "Uninstall everything?",
+            "Stop the server and delete all server files, config, Windows "
+            "Firewall rules and UPnP mappings? The executable itself stays.",
+        ):
+            self.run_job(self.manager.uninstall)
 
-    def fixall(self):
-        self.say("FIX EVERYTHING: UPnP + firewall + restart...")
-        self.upnp(); self.firewall()
-        if self.proc and self.proc.poll() is None: self.restart()
-        else: self.start()
+    def kick(self, ip, label):
+        name = label.split(" (")[0] if " (" in label else ""
+        if messagebox.askyesno("Kick", f"Kick {label}? They can rejoin after 15 seconds."):
+            self.run_job(self.manager.kick_ip, ip, name)
+
+    def block(self, ip, label):
+        if messagebox.askyesno(
+            "Block",
+            f"Block {label} in Windows Firewall? They cannot rejoin until unblocked.",
+        ):
+            self.run_job(self.manager.block_ip, ip)
+
+    def unblock(self, ip):
+        self.run_job(self.manager.unblock_ip, ip)
+
+    # ---------- refresh and exit ----------
+
+    def _replace_rows(self, frame, values, empty_text, buttons):
+        for child in frame.winfo_children():
+            child.destroy()
+        if not values:
+            tk.Label(frame, text=empty_text, bg=CARD, fg=MUT).pack(anchor="w")
+            return
+        for value in values:
+            row = tk.Frame(frame, bg=CARD)
+            row.pack(fill="x", pady=2)
+            tk.Label(row, text=f" {value}", bg=CARD, fg=TXT,
+                     font=font(11)).pack(side="left")
+            match = re.search(r"([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)", value)
+            ip = match.group(1) if match else value
+            for text, colour, command in buttons:
+                tk.Button(
+                    row, text=text, bg=colour, fg="#fff", relief="flat",
+                    font=font(9, True),
+                    command=lambda ip=ip, value=value, command=command: command(ip, value),
+                ).pack(side="right", padx=(4, 0))
 
     def refresh(self):
-        running = bool(self.proc and self.proc.poll() is None)
-        installed = find_binary() is not None
-        cfg = read_config()
-        self.pill.config(text="* RUNNING" if running else "* STOPPED",
-                         fg=OK if running else BAD)
-        self.subtitle.config(text=f"{cfg.get('ServerName','Deceive Inc. Server')}  -  "
-                                  f"{'unlocked' if not cfg.get('Password') else 'password set'}  -  region EU")
-        try: lan = socket.gethostbyname(socket.gethostname())
-        except Exception: lan = "?"
-        self.live.config(text=f"State: {'running, PID ' + str(self.proc.pid) if running else 'stopped'}\n"
-                              f"Installed: {'yes' if installed else 'no - press Install / update'}\n"
-                              f"Mode: {cfg.get('GameMode','Solo')}   Bots: {cfg.get('bFillWithBots','false')}")
-        self.conn.config(text=f"LAN IP: {lan}\nPorts: UDP 7777 (game) + 7778 (browser)\n"
-                              "Join: server browser, region EU\n9999 ping? VPN off, UPnP forward, firewall ports.")
+        try:
+            settings = self.manager.load_settings()
+            pid = self.manager.running_pid()
+            installed = self.manager.is_installed()
+            info = self.manager.log_info()
+            lan = self.manager.lan_ip() or "not found"
+            admin = self.manager.is_admin()
+        except Exception as error:
+            self.live.config(text=f"Status check failed: {error}")
+            return
+
+        self.pill.config(
+            text=f"* RUNNING (PID {pid})" if pid else "* STOPPED",
+            fg=OK if pid else BAD,
+        )
+        self.subtitle.config(
+            text=(
+                f"{settings['server_name']} - {settings['mode']} - "
+                f"bots {settings['bots']} - "
+                f"{'unlocked' if not settings['password'] else 'password set'} - "
+                f"region EU - {WINDOWS_BUILD}"
+            )
+        )
+        self.live.config(
+            text=(
+                f"State: {'running, PID ' + str(pid) if pid else 'stopped'}\n"
+                f"Installed: {'yes' if installed else 'no - press Install / update'}\n"
+                f"Map: {info['map'] or '-'}\n"
+                f"Match state: {info['state'] or '-'}\n"
+                f"Mode: {info['faction'] or settings['mode']}\n"
+                f"Bots: {info['botfill'] or settings['bots']}\n"
+                f"Connections accepted: {info['joins']}"
+            )
+        )
+        vpn_warning = ""
+        if lan.startswith("100."):
+            vpn_warning = "\nWarning: this looks like a VPN address; turn VPN off."
+        self.connection.config(
+            text=(
+                f"LAN IP: {lan}\n"
+                f"Ports: UDP {GAME_PORT} (game) + {QUERY_PORT} (browser)\n"
+                f"Administrator: {'yes' if admin else 'no - firewall actions may prompt'}\n"
+                "Join: server browser, region EU\n"
+                "9999 ping? VPN off, UPnP forward, firewall ports."
+                f"{vpn_warning}"
+            )
+        )
+
+        peers = self.manager.peers_from_log()
+        peer_signature = tuple(peers)
+        if peer_signature != self._peer_signature:
+            self._peer_signature = peer_signature
+            self._replace_rows(
+                self.peers,
+                peers,
+                "nobody connected",
+                [
+                    ("Block", "#7a1f2b", self.block),
+                    ("Kick", "#c81e3a", self.kick),
+                ],
+            )
+        blocked = self.manager.blocked_ips()
+        blocked_signature = tuple(blocked)
+        if blocked_signature != self._blocked_signature:
+            self._blocked_signature = blocked_signature
+            self._replace_rows(
+                self.blocked,
+                blocked,
+                "nobody blocked",
+                [("Unblock", "#1f7a3a", lambda ip, _value: self.unblock(ip))],
+            )
+
+        log_lines = self.manager.log_tail(60)
+        log_signature = tuple(log_lines)
+        if log_signature != self._log_signature:
+            self._log_signature = log_signature
+            at_bottom = self.log.yview()[1] >= 0.999
+            self.log.delete("1.0", "end")
+            self.log.insert("end", "\n".join(log_lines))
+            if at_bottom:
+                self.log.see("end")
 
     def tick(self):
-        self.refresh(); self.after(2000, self.tick)
+        self.refresh()
+        self._schedule(2000, self.tick)
+
+    def close(self):
+        if self.busy:
+            answer = messagebox.askyesnocancel(
+                "Job running",
+                "An install or control job is still running.\n\n"
+                "Yes - cancel the job and exit\n"
+                "No - exit anyway\n"
+                "Cancel - stay in the GUI",
+            )
+            if answer is None:
+                return
+            if answer:
+                self.manager.cancel_job()
+        if self.manager.is_running():
+            answer = messagebox.askyesnocancel(
+                "Server is running",
+                "The game server is still running.\n\n"
+                "Yes - stop the server and exit (nothing left running)\n"
+                "No - exit GUI only, leave the server up\n"
+                "Cancel - stay in the GUI",
+            )
+            if answer is None:
+                return
+            if answer:
+                self.manager.stop(self.report)
+        self.destroy()
+
+
+def main():
+    require_windows()
+    # Windows DPI awareness keeps the fixed-pixel interface sharp.
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+    App().mainloop()
+
 
 if __name__ == "__main__":
-    App().mainloop()
+    main()
