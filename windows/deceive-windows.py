@@ -33,7 +33,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 
-WINDOWS_BUILD = "Windows + Wine/Proton minimal launcher"
+WINDOWS_BUILD = "Windows + Wine/Proton minimal launcher - live status"
 CREATE_NO_WINDOW = 0x08000000
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 CREATE_NEW_CONSOLE = 0x00000010
@@ -1189,6 +1189,10 @@ class App(tk.Tk):
         self.manager = manager or ServerManager()
         self.messages = queue.Queue()
         self.busy = False
+        self.job_name = ""
+        self.job_started = None
+        self.last_status = "Ready"
+        self.last_status_at = time.time()
         self._after_ids = set()
         self.title("Deceive Inc. Server - Windows / Wine Control Panel")
         self.geometry("760x640")
@@ -1198,7 +1202,7 @@ class App(tk.Tk):
         self.build()
         self.refresh()
         self._schedule(250, self.pump_messages)
-        self._schedule(2000, self.tick)
+        self._schedule(1000, self.tick)
 
     def _schedule(self, delay, callback):
         identifier = self.after(delay, callback)
@@ -1274,7 +1278,7 @@ class App(tk.Tk):
                  font=font(20, True)).pack(side="left")
         self.pill = tk.Label(
             head, text="* checking...", bg=CARD, fg=MUT,
-            font=font(11, True), padx=14, pady=6,
+            font=font(10, True), padx=14, pady=6, wraplength=320, justify="right",
         )
         self.pill.pack(side="right")
         self.subtitle = tk.Label(self, text=WINDOWS_BUILD, bg=BG, fg=MUT, font=font(10))
@@ -1292,10 +1296,10 @@ class App(tk.Tk):
         card.pack(fill="x", padx=18, pady=(6, 12))
         row = tk.Frame(card, bg=CARD)
         row.pack(anchor="w")
-        self.button(row, "v Install / update", lambda: self.run_job(self.manager.install), primary=True)
-        self.button(row, "> Start", lambda: self.run_job(self.manager.start), primary=True)
-        self.button(row, "# Stop", lambda: self.run_job(self.manager.stop))
-        self.button(row, "! FIX EVERYTHING", lambda: self.run_job(self.manager.fix_everything), primary=True)
+        self.button(row, "v Install / update", lambda: self.run_job(self.manager.install, label="INSTALLING / UPDATING"), primary=True)
+        self.button(row, "> Start", lambda: self.run_job(self.manager.start, label="STARTING SERVER"), primary=True)
+        self.button(row, "# Stop", lambda: self.run_job(self.manager.stop, label="STOPPING SERVER"))
+        self.button(row, "! FIX EVERYTHING", lambda: self.run_job(self.manager.fix_everything, label="FIXING EVERYTHING"), primary=True)
         tk.Label(
             card,
             text=(
@@ -1373,18 +1377,26 @@ class App(tk.Tk):
                 if message == "__REFRESH__":
                     self.refresh()
                     continue
+                self.last_status = message.strip().splitlines()[-1][:110] if message.strip() else self.last_status
+                self.last_status_at = time.time()
                 self.console.insert("end", message + "\n")
                 self.console.see("end")
+                self.refresh()
         except queue.Empty:
             pass
         self._schedule(250, self.pump_messages)
 
-    def run_job(self, function, *arguments):
+    def run_job(self, function, *arguments, label="WORKING"):
         if self.busy:
-            self.report("Another job is already running.")
+            self.report(f"Another job is already running: {self.job_name}.")
             return
 
         self.busy = True
+        self.job_name = label
+        self.job_started = time.time()
+        self.last_status = "Starting..."
+        self.last_status_at = time.time()
+        self.refresh()
         def worker():
             try:
                 function(*arguments, self.report)
@@ -1392,6 +1404,8 @@ class App(tk.Tk):
                 self.report(f"ERROR: {error}")
             finally:
                 self.busy = False
+                self.job_name = ""
+                self.job_started = None
                 self.messages.put("__REFRESH__")
 
         threading.Thread(target=worker, daemon=True).start()
@@ -1426,10 +1440,27 @@ class App(tk.Tk):
         except Exception as error:
             self.live.config(text=f"Status check failed: {error}")
             return
-        self.pill.config(
-            text=f"* RUNNING (PID {pid})" if pid else "* STOPPED",
-            fg=OK if pid else BAD,
-        )
+        if self.busy:
+            elapsed = int(time.time() - (self.job_started or time.time()))
+            quiet = int(time.time() - self.last_status_at)
+            waiting = (
+                f"\nNo new output for {quiet}s - still working, slow PCs can take minutes."
+                if quiet >= 10 else ""
+            )
+            self.pill.config(
+                text=(
+                    f"* {self.job_name}... {elapsed // 60:02d}:{elapsed % 60:02d}"
+                    f"\n{self.last_status}{waiting}"
+                ),
+                fg=ACC,
+            )
+        elif self.last_status.startswith("ERROR:"):
+            self.pill.config(text=f"* ERROR\n{self.last_status}", fg=BAD)
+        else:
+            self.pill.config(
+                text=f"* RUNNING (PID {pid})" if pid else "* STOPPED",
+                fg=OK if pid else BAD,
+            )
         self.subtitle.config(text=WINDOWS_BUILD)
         runtime = "Wine/Proton" if is_wine() else "Windows"
         self.live.config(
@@ -1443,7 +1474,7 @@ class App(tk.Tk):
 
     def tick(self):
         self.refresh()
-        self._schedule(2000, self.tick)
+        self._schedule(1000, self.tick)
 
     def close(self):
         if self.busy:
