@@ -447,6 +447,8 @@ done
 WRAPEOF
     chmod +x "$WRAPPER"
     echo "[$(date '+%F %T')] start requested from menu" >> "$EVENTS_FILE"
+    [ -f "$LOG_FILE" ] && mv "$LOG_FILE" "$LOG_FILE.old" 2>/dev/null
+    : > "$LOG_FILE"
     # Fresh log each start so live status never shows stale state
     [ -f "$LOG_FILE" ] && mv "$LOG_FILE" "$LOG_FILE.old" 2>/dev/null
     : > "$LOG_FILE"
