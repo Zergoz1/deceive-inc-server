@@ -424,7 +424,12 @@ class Handler(BaseHTTPRequestHandler):
         action = self.path.replace("/api/", "")
         s = read_settings()
 
-        if action == "clear_console":
+        if action == "shutdown":
+            self.send_json({"ok": True})
+            threading.Thread(target=lambda: (time.sleep(0.3), os._exit(0)),
+                             daemon=True).start()
+            return
+        elif action == "clear_console":
             with JOB_LOCK:
                 for _j in JOBS.values():
                     _j["output"] = []

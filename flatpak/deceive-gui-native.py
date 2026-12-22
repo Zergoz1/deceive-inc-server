@@ -381,7 +381,13 @@ class App(tk.Tk):
             self.maxp.delete(0, "end"); self.maxp.insert(0, st["MAX_PLAYERS"])
 
     def close(self):
-        # Leave backend + game server running; just close the window.
+        # Kill backend so nothing runs in background after exit.
+        # Game server itself is a separate host process; stop it
+        # with the Stop button first if you want it down too.
+        try:
+            api("/api/shutdown", {})
+        except Exception:
+            pass
         self.destroy()
 
 if __name__ == "__main__":
