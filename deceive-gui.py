@@ -484,10 +484,18 @@ class Handler(BaseHTTPRequestHandler):
                     ok = True
                 except OSError:
                     ok = False
+                # Console kick is often ignored; brief firewall drop
+                # guarantees disconnect, auto-removed so they can rejoin.
+                cmd = (f"pkexec sh -c 'iptables -I INPUT 1 -s {ip} -p udp --dport {s['GAME_PORT']} -j DROP; "
+                       f"sleep 15; iptables -D INPUT -s {ip} -p udp --dport {s['GAME_PORT']} -j DROP'; echo kicked {ip}")
+                c = ["sh", "-c", cmd]
+                if os.environ.get("FLATPAK_ID"):
+                    c = ["flatpak-spawn", "--host", f"--directory={HERE}"] + c
+                ok = run_job("kick", c)
             elif action == "block":
-                cmd = (f"pkexec ufw deny from {ip} to any port {s['GAME_PORT']} proto udp "
-                       f"2>/dev/null || pkexec iptables -I INPUT -s {ip} -p udp "
-                       f"--dport {s['GAME_PORT']} -j DROP; "
+                cmd = (f"if ufw status 2>/dev/null | grep -qi 'Status: active'; then "
+                       f"pkexec ufw deny from {ip} to any port {s['GAME_PORT']} proto udp; "
+                       f"else pkexec iptables -I INPUT 1 -s {ip} -p udp --dport {s['GAME_PORT']} -j DROP; fi; "
                        f"grep -qx {ip} {DATA}/blocked-ips.txt 2>/dev/null || echo {ip} >> {DATA}/blocked-ips.txt; echo blocked {ip}")
                 c = ["sh", "-c", cmd]
                 if os.environ.get("FLATPAK_ID"):
