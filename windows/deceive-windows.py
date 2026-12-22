@@ -1,9 +1,11 @@
-"""Deceive Inc. Server - Windows-only control panel.
+"""Deceive Inc. Server - Windows and Wine/Proton control panel.
 
-This is a complete Windows rewrite. It uses Windows process creation,
-Windows Firewall (netsh), PowerShell COM UPnP, SteamCMD for Windows and
-the Windows dedicated-server executable. It intentionally refuses to run
-on any other operating system.
+This is a complete Windows rewrite that also runs through Wine or Proton
+on Linux. It uses Windows process creation, Windows Firewall (netsh) on
+real Windows, native UPnP, SteamCMD for Windows and the Windows
+dedicated-server executable. Under Wine/Proton it detects the
+compatibility layer and avoids Windows-only host tools that are not
+available there.
 
 Build the single-file executable with build-windows.bat.
 """
@@ -21,7 +23,9 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -29,7 +33,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 
-WINDOWS_BUILD = "Windows-only rewrite"
+WINDOWS_BUILD = "Windows + Wine/Proton rewrite"
 CREATE_NO_WINDOW = 0x08000000
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 STEAMCMD_URL = "https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip"
@@ -40,11 +44,39 @@ BG, CARD, LINE, TXT, MUT = "#0b0e14", "#141a26", "#26314a", "#e8ecf4", "#8b96b0"
 ACC, ACC2, OK, BAD, CYAN = "#ffb347", "#ff7847", "#3ddc84", "#ff5470", "#4dd8ff"
 
 
-def require_windows():
+_IS_WINE = None
+
+
+def is_wine():
+    """True when the Windows executable is running through Wine/Proton."""
+    global _IS_WINE
+    if _IS_WINE is not None:
+        return _IS_WINE
+    if sys.platform != "win32":
+        _IS_WINE = False
+        return _IS_WINE
+    if any(os.environ.get(name) for name in ("WINEPREFIX", "WINELOADER", "STEAM_COMPAT_DATA_PATH")):
+        _IS_WINE = True
+        return _IS_WINE
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Wine"):
+            _IS_WINE = True
+    except Exception:
+        _IS_WINE = False
+    return _IS_WINE
+
+
+def platform_label():
+    return "Wine/Proton" if is_wine() else "Windows"
+
+
+def require_windows_or_wine():
     if sys.platform != "win32":
         raise SystemExit(
-            "Deceive Inc. Server for Windows only runs on Windows. "
-            "Use DeceiveIncServer.exe on a Windows PC."
+            "Run DeceiveIncServer.exe on Windows, or through Wine/Proton "
+            "on Linux. For a native Linux install, use the Linux version from the repository."
         )
 
 
@@ -249,7 +281,9 @@ class ServerManager:
     # ---------- Windows process handling ----------
 
     def is_admin(self):
-        require_windows()
+        require_windows_or_wine()
+        if is_wine():
+            return False
         try:
             return bool(ctypes.windll.shell32.IsUserAnAdmin())
         except Exception:
@@ -262,14 +296,17 @@ class ServerManager:
             return None
 
     def process_exists(self, pid):
-        require_windows()
+        require_windows_or_wine()
         if not pid:
             return False
         process_query_limited_information = 0x1000
         still_active = 259
-        handle = ctypes.windll.kernel32.OpenProcess(
-            process_query_limited_information, False, int(pid)
-        )
+        try:
+            handle = ctypes.windll.kernel32.OpenProcess(
+                process_query_limited_information, False, int(pid)
+            )
+        except Exception:
+            return False
         if not handle:
             return False
         try:
@@ -299,7 +336,7 @@ class ServerManager:
         return CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
 
     def install(self, report):
-        require_windows()
+        require_windows_or_wine()
         with self._lock:
             self.ensure_dirs()
             if not self.steamcmd.exists():
@@ -361,7 +398,7 @@ class ServerManager:
             bundle.extractall(destination)
 
     def start(self, report):
-        require_windows()
+        require_windows_or_wine()
         pid = self.running_pid()
         if pid:
             report(f"Server is already running (PID {pid}).")
@@ -398,7 +435,7 @@ class ServerManager:
         return self.proc.pid
 
     def stop(self, report):
-        require_windows()
+        require_windows_or_wine()
         pid = self.running_pid()
         if not pid:
             report("Server is not running.")
@@ -539,8 +576,130 @@ class ServerManager:
 
     # ---------- Windows Firewall and UPnP ----------
 
+    def _upnp_discover(self):
+        """Find a router UPnP control endpoint using SSDP.
+
+        This works on real Windows and through Wine/Proton, where
+        PowerShell COM may not exist.
+        """
+        locations = []
+        search = (
+            "M-SEARCH * HTTP/1.1\r\n"
+            "HOST: 239.255.255.250:1900\r\n"
+            "MAN: \"ssdp:discover\"\r\n"
+            "MX: 2\r\n"
+            "ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n"
+        ).encode("ascii")
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.settimeout(3)
+            sock.sendto(search, ("239.255.255.250", 1900))
+            while True:
+                try:
+                    data, _address = sock.recvfrom(65535)
+                except socket.timeout:
+                    break
+                for line in data.decode("utf-8", errors="replace").splitlines():
+                    if line.lower().startswith("location:"):
+                        location = line.split(":", 1)[1].strip()
+                        if location and location not in locations:
+                            locations.append(location)
+        finally:
+            sock.close()
+        if not locations:
+            raise RuntimeError("No UPnP router answered SSDP discovery")
+        return locations
+
+    def _upnp_control(self, location):
+        with urllib.request.urlopen(location, timeout=5) as response:
+            root = ET.fromstring(response.read())
+        for service in root.iter():
+            if not service.tag.endswith("service"):
+                continue
+            service_type = ""
+            control_url = ""
+            for child in service:
+                if child.tag.endswith("serviceType"):
+                    service_type = (child.text or "").strip()
+                elif child.tag.endswith("controlURL"):
+                    control_url = (child.text or "").strip()
+            if control_url and (
+                "WANIPConnection" in service_type
+                or "WANPPPConnection" in service_type
+            ):
+                return service_type, urllib.parse.urljoin(location, control_url)
+        raise RuntimeError("Router description had no WAN connection service")
+
+    def _upnp_soap(self, control_url, service_type, action, arguments):
+        fields = "".join(
+            f"<{name}>{value}</{name}>" for name, value in arguments.items()
+        )
+        body = (
+            '<?xml version="1.0"?>'
+            '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+            's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">' 
+            "<s:Body>"
+            f'<u:{action} xmlns:u="{service_type}">{fields}</u:{action}>'
+            "</s:Body></s:Envelope>"
+        ).encode("utf-8")
+        request = urllib.request.Request(
+            control_url,
+            data=body,
+            headers={
+                "Content-Type": 'text/xml; charset="utf-8"',
+                "SOAPAction": f'"{service_type}#{action}"',
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            if response.status >= 400:
+                raise RuntimeError(f"UPnP {action} failed with HTTP {response.status}")
+
+    def _upnp_native(self, remove_only=False):
+        lan = self.lan_ip()
+        if not lan or not valid_ipv4(lan):
+            raise RuntimeError("Could not find the LAN IPv4 address")
+        last_error = None
+        for location in self._upnp_discover():
+            try:
+                service_type, control_url = self._upnp_control(location)
+                for port in (GAME_PORT, QUERY_PORT):
+                    try:
+                        self._upnp_soap(
+                            control_url,
+                            service_type,
+                            "DeletePortMapping",
+                            {
+                                "NewRemoteHost": "",
+                                "NewExternalPort": port,
+                                "NewProtocol": "UDP",
+                            },
+                        )
+                    except Exception:
+                        pass
+                    if not remove_only:
+                        self._upnp_soap(
+                            control_url,
+                            service_type,
+                            "AddPortMapping",
+                            {
+                                "NewRemoteHost": "",
+                                "NewExternalPort": port,
+                                "NewProtocol": "UDP",
+                                "NewInternalPort": port,
+                                "NewInternalClient": lan,
+                                "NewEnabled": 1,
+                                "NewPortMappingDescription": "Deceive Inc Server",
+                                "NewLeaseDuration": 0,
+                            },
+                        )
+                return True
+            except Exception as error:
+                last_error = error
+        raise RuntimeError(str(last_error or "UPnP failed"))
+
     def _powershell(self, script):
-        require_windows()
+        require_windows_or_wine()
         return subprocess.run(
             [
                 "powershell.exe",
@@ -559,7 +718,7 @@ class ServerManager:
         )
 
     def _netsh(self, arguments, elevate_on_failure=True):
-        require_windows()
+        require_windows_or_wine()
         command = ["netsh.exe", "advfirewall", "firewall"] + list(arguments)
         result = subprocess.run(
             command,
@@ -584,6 +743,12 @@ class ServerManager:
         return self._powershell(script)
 
     def open_firewall_ports(self, report):
+        if is_wine():
+            report(
+                "Wine/Proton cannot manage the host firewall. Open UDP "
+                f"{GAME_PORT} and {QUERY_PORT} on the Linux host/router instead."
+            )
+            return False
         success = True
         for port in (GAME_PORT, QUERY_PORT):
             name = f"Deceive Inc Server UDP {port}"
@@ -617,6 +782,16 @@ class ServerManager:
     def block_ip(self, ip, report, record=True):
         if not valid_ipv4(ip):
             raise ValueError("Invalid IP address")
+        if is_wine():
+            if record:
+                self._write_blocked(self.blocked_ips() + [ip])
+                report(
+                    f"Recorded {ip} as blocked, but Wine/Proton cannot enforce "
+                    "it in the host firewall. Block it on the Linux host instead."
+                )
+            else:
+                report("Wine/Proton cannot apply the temporary host-firewall kick drop.")
+            return False
         name = self._block_rule_name(ip)
         self._netsh(["delete", "rule", f"name={name}"], elevate_on_failure=False)
         result = self._netsh(
@@ -643,6 +818,10 @@ class ServerManager:
     def unblock_ip(self, ip, report):
         if not valid_ipv4(ip):
             raise ValueError("Invalid IP address")
+        if is_wine():
+            self._write_blocked([value for value in self.blocked_ips() if value != ip])
+            report(f"Removed {ip} from the blocked list. Remove any host-firewall rule manually.")
+            return True
         result = self._netsh(
             ["delete", "rule", f"name={self._block_rule_name(ip)}"]
         )
@@ -663,6 +842,9 @@ class ServerManager:
                 self.proc.stdin.flush()
             except (BrokenPipeError, OSError):
                 pass
+        if is_wine():
+            report(f"Kick command sent for {safe_name or ip}; host-firewall drop is unavailable under Wine/Proton.")
+            return True
         report(f"Kicking {safe_name or ip}; temporary Windows Firewall drop for 15 seconds.")
         if not self.block_ip(ip, report, record=False):
             return False
@@ -696,6 +878,14 @@ class ServerManager:
         if not lan or not valid_ipv4(lan):
             report("UPnP failed: could not find this PC's LAN IPv4 address.")
             return False
+        try:
+            self._upnp_native(remove_only=False)
+            report(f"UPnP forwarded UDP {GAME_PORT} and {QUERY_PORT} to {lan}.")
+            return True
+        except Exception as error:
+            if is_wine():
+                report(f"UPnP failed under Wine/Proton ({error}). Forward UDP {GAME_PORT} and {QUERY_PORT} on the router manually.")
+                return False
         script = (
             "$ErrorActionPreference='Stop';"
             "$nat=New-Object -ComObject HNetCfg.NATUPnP;"
@@ -713,6 +903,14 @@ class ServerManager:
         return False
 
     def upnp_remove(self, report):
+        try:
+            self._upnp_native(remove_only=True)
+            report("UPnP mappings removed.")
+            return True
+        except Exception:
+            if is_wine():
+                report("UPnP removal was not confirmed under Wine/Proton.")
+                return False
         script = (
             "$nat=New-Object -ComObject HNetCfg.NATUPnP;"
             "$maps=$nat.StaticPortMappingCollection;"
@@ -736,7 +934,7 @@ class ServerManager:
         return True
 
     def uninstall(self, report):
-        require_windows()
+        require_windows_or_wine()
         self.cancel_job()
         self.stop(report)
         for ip in self.blocked_ips():
@@ -758,7 +956,7 @@ class ServerManager:
 
 class App(tk.Tk):
     def __init__(self, manager=None):
-        require_windows()
+        require_windows_or_wine()
         super().__init__()
         self.manager = manager or ServerManager()
         self.messages = queue.Queue()
@@ -767,7 +965,7 @@ class App(tk.Tk):
         self._blocked_signature = None
         self._log_signature = None
         self._after_ids = set()
-        self.title("Deceive Inc. Server - Windows Control Panel")
+        self.title("Deceive Inc. Server - Windows / Wine Control Panel")
         self.geometry("1080x820")
         self.minsize(860, 600)
         self.configure(bg=BG)
@@ -1015,7 +1213,7 @@ class App(tk.Tk):
             )
             canvas.create_text(
                 width - 18, 37, anchor="e", fill=ACC, font=font(10, True),
-                text="WINDOWS CONTROL PANEL",
+                text="WINDOWS / WINE CONTROL PANEL",
             )
             self._schedule(33, self.animate_banner)
         except tk.TclError:
@@ -1167,8 +1365,12 @@ class App(tk.Tk):
             text=(
                 f"LAN IP: {lan}\n"
                 f"Ports: UDP {GAME_PORT} (game) + {QUERY_PORT} (browser)\n"
-                f"Administrator: {'yes' if admin else 'no - firewall actions may prompt'}\n"
-                "Join: server browser, region EU\n"
+                + (
+                    "Runtime: Wine/Proton - host firewall is managed outside the app\n"
+                    if is_wine()
+                    else f"Administrator: {'yes' if admin else 'no - firewall actions may prompt'}\n"
+                )
+                + "Join: server browser, region EU\n"
                 "9999 ping? VPN off, UPnP forward, firewall ports."
                 f"{vpn_warning}"
             )
@@ -1241,7 +1443,7 @@ class App(tk.Tk):
 
 
 def main():
-    require_windows()
+    require_windows_or_wine()
     # Windows DPI awareness keeps the fixed-pixel interface sharp.
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)

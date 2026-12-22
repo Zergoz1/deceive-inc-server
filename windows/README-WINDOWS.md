@@ -2,9 +2,11 @@
 
 > **Disclaimer: This is an unofficial community tool. Things may not work correctly - do not expect everything to work. Known issues include kick/block/unblock and player-leave detection being unreliable. Use at your own risk.**
 
-This is a complete Windows-only rewrite. It uses the Windows dedicated
-server, SteamCMD for Windows, Windows Firewall, PowerShell UPnP and
-Windows process controls. It refuses to run on other operating systems.
+This is a complete Windows rewrite that also runs on Linux through Wine
+or Proton. It uses the Windows dedicated server, SteamCMD for Windows,
+Windows Firewall on real Windows, native UPnP and Windows process
+controls. Under Wine/Proton it detects the compatibility layer and
+avoids host tools that are not available there.
 
 ## Use the .exe (easiest)
 
@@ -33,6 +35,25 @@ server too or leave it running. **Uninstall everything** stops the
 server and removes its files, Windows Firewall rules and UPnP mappings;
 the executable itself stays.
 
+## Linux through Wine or Proton
+
+Run the same `DeceiveIncServer.exe` through Wine:
+
+```sh
+wine DeceiveIncServer.exe
+```
+
+Or add it to Steam as a non-Steam game and force a Proton version.
+The app, SteamCMD and the Windows dedicated server then run through the
+compatibility layer. Server data is created next to the executable (or
+inside the Wine/Proton prefix location Steam uses for it).
+
+UPnP is implemented directly and does not need PowerShell. Wine/Proton
+cannot manage the Linux host firewall from inside the app, so open UDP
+7777 and 7778 on the host/router yourself if needed. Kick still sends
+the console command, but the temporary firewall drop and enforced Block
+rules need the host firewall to be managed outside the app.
+
 Slow laptop note: the server needs roughly 2-4 GB RAM. 8 GB or more is
 comfortable for two players; 4 GB or a slow Celeron may lag.
 
@@ -50,8 +71,11 @@ Output: `windows\dist\DeceiveIncServer.exe` (single file).
 
 ## Run without building
 
-On Windows only:
+On Windows:
 
 ```bat
 python deceive-windows.py
 ```
+
+On Linux, run the built `.exe` through Wine/Proton rather than running
+this file with native Python.

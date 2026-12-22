@@ -1,5 +1,5 @@
 @echo off
-rem Build the Windows-only DeceiveIncServer.exe (single file, no console window)
+rem Build DeceiveIncServer.exe for Windows and Wine/Proton (single file, no console window)
 setlocal
 cd /d %~dp0
 
