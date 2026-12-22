@@ -378,7 +378,8 @@ class Handler(BaseHTTPRequestHandler):
                 "settings": s,
                 "stats": proc_stats(pid) if pid else {},
                 "log": log_info(),
-                "peers": sorted(set(peers(s["GAME_PORT"]) + peers_from_log())),
+                 "peers": sorted(set(peers(s["GAME_PORT"]) + peers_from_log())),
+                "blocked": [l.strip() for l in (DATA/"blocked-ips.txt").read_text().splitlines() if l.strip()] if (DATA/"blocked-ips.txt").exists() else [],
                 "listening": listening(s["GAME_PORT"], s["QUERY_PORT"]),
                 "lan": lan_ips(), "default_src": default_src(),
                 "log_tail": tail(LOG, 40),
@@ -468,15 +469,40 @@ class Handler(BaseHTTPRequestHandler):
         elif action == "set_config":
             set_config(data["key"], str(data["value"]))
             ok = True
-        elif action == "kick":
+        elif action in ("kick", "block", "unblock"):
             ip = data.get("ip", "")
+            name = re.sub(r"[^A-Za-z0-9_\-]", "", data.get("name", ""))
             if not re.match(r"^[0-9.]+$", ip):
                 return self.send_json({"ok": False, "error": "bad ip"})
-            cmd = (f"sudo ufw deny from {ip} to any port {s['GAME_PORT']} proto udp "
-                   f"2>/dev/null || sudo iptables -I INPUT -s {ip} -p udp "
-                   f"--dport {s['GAME_PORT']} -j DROP; "
-                   f"echo {ip} >> {DATA}/blocked-ips.txt; echo kicked {ip}")
-            ok = run_job("kick", ["sh", "-c", cmd])
+            if action == "kick":
+                # Kick only: console command via stdin FIFO, no firewall
+                fifo = DATA / "server.stdin"
+                try:
+                    fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+                    os.write(fd, f"kick {name or ip}\n".encode())
+                    os.close(fd)
+                    ok = True
+                except OSError:
+                    ok = False
+            elif action == "block":
+                cmd = (f"pkexec ufw deny from {ip} to any port {s['GAME_PORT']} proto udp "
+                       f"2>/dev/null || pkexec iptables -I INPUT -s {ip} -p udp "
+                       f"--dport {s['GAME_PORT']} -j DROP; "
+                       f"grep -qx {ip} {DATA}/blocked-ips.txt 2>/dev/null || echo {ip} >> {DATA}/blocked-ips.txt; echo blocked {ip}")
+                c = ["sh", "-c", cmd]
+                if os.environ.get("FLATPAK_ID"):
+                    c = ["flatpak-spawn", "--host", f"--directory={HERE}"] + c
+                ok = run_job("block", c)
+            else:  # unblock
+                cmd = (f"pkexec ufw delete deny from {ip} to any port {s['GAME_PORT']} proto udp "
+                       f"2>/dev/null; pkexec iptables -D INPUT -s {ip} -p udp "
+                       f"--dport {s['GAME_PORT']} -j DROP 2>/dev/null; "
+                       f"grep -v '^{ip}$' {DATA}/blocked-ips.txt > {DATA}/blocked-ips.txt.tmp 2>/dev/null; "
+                       f"mv {DATA}/blocked-ips.txt.tmp {DATA}/blocked-ips.txt 2>/dev/null; echo unblocked {ip}")
+                c = ["sh", "-c", cmd]
+                if os.environ.get("FLATPAWN_ID") or os.environ.get("FLATPAK_ID"):
+                    c = ["flatpak-spawn", "--host", f"--directory={HERE}"] + c
+                ok = run_job("unblock", c)
         elif action == "uninstall":
             if data.get("confirm") != "yes":
                 return self.send_json({"ok": False, "error": "type yes"})

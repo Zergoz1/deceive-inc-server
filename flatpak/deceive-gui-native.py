@@ -170,7 +170,9 @@ class App(tk.Tk):
         self.live.pack(fill="x")
 
         c = self.card(left, "  CONNECTED PEERS"); c.pack(fill="both", expand=True)
-        self.peers = tk.Frame(c, bg=CARD); self.peers.pack(fill="both", expand=True)
+        self.peers = tk.Frame(c, bg=CARD); self.peers.pack(fill="x")
+        tk.Label(c, text="BLOCKED IPS", bg=CARD, fg=MUT, font=F(8, True)).pack(anchor="w", pady=(10, 2))
+        self.blocked = tk.Frame(c, bg=CARD); self.blocked.pack(fill="x")
 
         c = self.card(right, "  NAME & PASSWORD"); c.pack(fill="x", pady=(0, 12))
         self.name_e = self.entry(c, "SERVER NAME")
@@ -273,10 +275,20 @@ class App(tk.Tk):
             self.act("restart")
         self.refresh()
 
-    def kick(self, ip):
-        if messagebox.askyesno("Kick", f"Kick + block {ip}?"):
-            api("/api/kick", {"ip": ip})
+    def kick(self, ip, label=""):
+        name = label.split(" (")[0] if " (" in label else ""
+        if messagebox.askyesno("Kick", f"Kick {label or ip}? (they can rejoin)"):
+            api("/api/kick", {"ip": ip, "name": name})
             self.refresh()
+
+    def block(self, ip):
+        if messagebox.askyesno("Block", f"Block {ip} at the firewall? They cannot rejoin until unblocked."):
+            threading.Thread(target=lambda: api("/api/block", {"ip": ip}), daemon=True).start()
+            self.after(800, self.refresh)
+
+    def unblock(self, ip):
+        threading.Thread(target=lambda: api("/api/unblock", {"ip": ip}), daemon=True).start()
+        self.after(800, self.refresh)
 
     # ---------- refresh ----------
     def tick(self):
@@ -335,11 +347,25 @@ class App(tk.Tk):
                 import re as _re
                 _m = _re.search(r"([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)", p)
                 ip = _m.group(1) if _m else p.split(":")[0]
+                tk.Button(row, text="Block", bg="#7a1f2b", fg="#fff",
+                          relief="flat", font=F(9, True),
+                          command=lambda ip=ip: self.block(ip)).pack(side="right", padx=(4, 0))
                 tk.Button(row, text="Kick", bg="#c81e3a", fg="#fff",
                           relief="flat", font=F(9, True),
-                          command=lambda ip=ip: self.kick(ip)).pack(side="right")
+                          command=lambda ip=ip, p=p: self.kick(ip, p)).pack(side="right")
         else:
             tk.Label(self.peers, text="nobody connected", bg=CARD, fg=MUT).pack(anchor="w")
+        for w in self.blocked.winfo_children():
+            w.destroy()
+        if s.get("blocked"):
+            for ip in s["blocked"]:
+                row = tk.Frame(self.blocked, bg=CARD); row.pack(fill="x", pady=2)
+                tk.Label(row, text=f" {ip}", bg=CARD, fg=TXT, font=F(11)).pack(side="left")
+                tk.Button(row, text="Unblock", bg="#1f7a3a", fg="#fff",
+                          relief="flat", font=F(9, True),
+                          command=lambda ip=ip: self.unblock(ip)).pack(side="right")
+        else:
+            tk.Label(self.blocked, text="nobody blocked", bg=CARD, fg=MUT).pack(anchor="w")
         jobs = s.get("jobs", {})
         job_text = "".join(
             f"[{k} {'running' if v['running'] else 'done'}]\n"
