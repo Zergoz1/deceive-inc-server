@@ -236,7 +236,7 @@ def script_cmd(*args):
             (fake_home / sub).mkdir(parents=True, exist_ok=True)
         return ["flatpak-spawn", "--host", f"--directory={HERE}",
                 f"--env=HOME={fake_home}",
-                f"--env=DECEIVE_REAL_HOME={pathlib.Path.home()}",
+                f"--env=DECEIVE_REAL_HOME={Path.home()}",
                 "sh", str(SCRIPT), *args]
     return ["sh", str(SCRIPT), *args]
 
@@ -454,7 +454,7 @@ class Handler(BaseHTTPRequestHandler):
                     (_fh / _sub).mkdir(parents=True, exist_ok=True)
                 _cmd = ["flatpak-spawn", "--host", f"--directory={HERE}",
                         f"--env=HOME={_fh}",
-                        f"--env=DECEIVE_REAL_HOME={pathlib.Path.home()}"] + _cmd
+                        f"--env=DECEIVE_REAL_HOME={Path.home()}"] + _cmd
             ok = run_job("uninstall", _cmd)
         else:
             return self.send_json({"ok": False, "error": "unknown action"}, 404)
