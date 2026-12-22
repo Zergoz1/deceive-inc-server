@@ -610,8 +610,10 @@ input[type=range]{accent-color:var(--acc)}
 
  <section class="card"><h2>👥 Connected peers</h2>
   <div id="peers"><span class="sub">nobody connected</span></div>
-  <p class="sub" style="margin-top:10px">Kick = firewall-block that IP on the game port.
-  Careful: a 192.168.x address could be your own PS5.</p>
+  <label style="margin-top:12px">Blocked IPs</label>
+  <div id="blocked"><span class="sub">nobody blocked</span></div>
+  <p class="sub" style="margin-top:10px">Kick = remove only, they can rejoin.
+  Block = firewall-block until unblocked. Careful: 192.168.x could be your own PS5.</p>
  </section>
 
  <section class="card"><h2>🔐 Name &amp; password</h2>
@@ -678,8 +680,11 @@ async function saveQuick(restart=false){
  await post('/api/quick',{MODE:$('mode').value,BOTS:$('bots').value,
   MIN_PLAYERS:$('minp').value,MAX_PLAYERS:$('maxp').value,REGION:$('region').value});
  toast('Settings saved');if(restart)act('restart');refresh()}
-async function kick(ip){if(confirm('Kick + block '+ip+'?')){
- await post('/api/kick',{ip});toast('Kicked '+ip);refresh()}}
+async function kick(ip,name){if(confirm('Kick '+(name||ip)+'? They can rejoin.')){
+ await post('/api/kick',{ip,name});toast('Kicked '+ip);refresh()}}
+async function blockIp(ip){if(confirm('Block '+ip+'? Cannot rejoin until unblocked.')){
+ await post('/api/block',{ip});toast('Blocked '+ip);refresh()}}
+async function unblockIp(ip){await post('/api/unblock',{ip});toast('Unblocked '+ip);refresh()}
 async function uninstall(){const r=await post('/api/uninstall',
  {confirm:$('uninstallconfirm').value});
  toast(r.ok?'Clean-out running…':'Type yes first');refresh()}
@@ -712,10 +717,16 @@ async function refresh(){
   $('live').innerHTML=rows.map(r=>`<div class="row"><span>${r[0]}</span><b>${r[1]}</b></div>`).join('')
    +(S.listening.length?'':'<p class="warn" style="margin-top:8px">⚠ not listening on game/query ports</p>');
   $('peers').innerHTML=S.peers.length?S.peers.map(p=>{
-    const ip=p.split(':')[0];
+    const ip=(p.match(/([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)/)||[])[1]||'';
+    const name=p.includes(' (')?p.split(' (')[0]:'';
     return `<div class="peer"><span>🎮 ${p}</span>
-     <button class="danger" onclick="kick('${ip}')">Kick</button></div>`}).join('')
+     <button class="danger" onclick="kick('${ip}','${name}')">Kick</button>
+     <button class="danger" onclick="blockIp('${ip}')">Block</button></div>`}).join('')
    :'<span class="sub">nobody connected</span>';
+  $('blocked').innerHTML=(S.blocked&&S.blocked.length)?S.blocked.map(ip=>
+    `<div class="peer"><span>${ip}</span>
+     <button onclick="unblockIp('${ip}')">Unblock</button></div>`).join('')
+   :'<span class="sub">nobody blocked</span>';
   $('log').textContent=S.log_tail.join('\n')||'(no log yet)';
   $('log').scrollTop=$('log').scrollHeight;
   const jobs=Object.entries(S.jobs);
