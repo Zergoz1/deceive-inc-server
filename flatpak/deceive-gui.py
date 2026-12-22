@@ -94,11 +94,13 @@ def log_info():
 def peers(game_port):
     out = []
     try:
-        r = subprocess.run(["ss", "-uan"], capture_output=True, text=True, timeout=5)
+        cmd = (["flatpak-spawn", "--host", "ss", "-uan"]
+               if os.environ.get("FLATPAK_ID") else ["ss", "-uan"])
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
         for line in r.stdout.splitlines():
             if f":{game_port} " in line or f":{game_port}\t" in line:
                 parts = line.split()
-                if len(parts) >= 6 and parts[0] == "ESTAB":
+                if len(parts) >= 6 and parts[5] not in ("*:*", "0.0.0.0:*", "[::]:*"):
                     out.append(parts[5])
     except Exception:
         pass
@@ -107,7 +109,9 @@ def peers(game_port):
 def listening(game_port, query_port):
     out = []
     try:
-        r = subprocess.run(["ss", "-lun"], capture_output=True, text=True, timeout=5)
+        cmd = (["flatpak-spawn", "--host", "ss", "-lun"]
+               if os.environ.get("FLATPAK_ID") else ["ss", "-lun"])
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
         for line in r.stdout.splitlines():
             if f":{game_port} " in line or f":{query_port} " in line:
                 out.append(" ".join(line.split()))
