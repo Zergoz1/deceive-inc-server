@@ -33,7 +33,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 
-WINDOWS_BUILD = "Windows + Wine/Proton rewrite - SteamCMD dependency fix"
+WINDOWS_BUILD = "Windows + Wine/Proton rewrite - config sync fix"
 CREATE_NO_WINDOW = 0x08000000
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 CREATE_NEW_CONSOLE = 0x00000010
@@ -231,14 +231,59 @@ class ServerManager:
                 values[match.group(1).strip()] = match.group(2).strip()
         return values
 
-    def write_config(self, updates):
-        self.seed_config()
+    def config_targets(self):
+        """Every place the Windows server/popup may read its config from.
+
+        The Linux server honours -TripwireServerConfig=<external file>.
+        The Windows build opens the official configuration/status popup
+        and, from real testing, can ignore that external file and show
+        defaults such as "Player Server" / Trio. Sync the same settings
+        into the packaged and Saved config locations too.
+        """
+        targets = [
+            self.config,
+            self.server_dir / "DeceiveInc" / "TripwireServer.ini",
+            self.server_dir
+            / "DeceiveInc"
+            / "Saved"
+            / "Config"
+            / "WindowsServer"
+            / "TripwireServer.ini",
+            self.server_dir
+            / "DeceiveInc"
+            / "Saved"
+            / "Config"
+            / "Windows"
+            / "TripwireServer.ini",
+        ]
+        unique = []
+        seen = set()
+        for target in targets:
+            key = str(target).lower()
+            if key not in seen:
+                seen.add(key)
+                unique.append(target)
+        return unique
+
+    def _config_template_lines(self):
+        packaged = self.packaged_config()
+        for candidate in (self.config, packaged):
+            if candidate and candidate.exists() and candidate.stat().st_size >= 1000:
+                return candidate.read_text(
+                    encoding="utf-8", errors="replace"
+                ).splitlines()
+        return []
+
+    def _write_config_file(self, path, updates, template_lines):
         try:
-            lines = self.config.read_text(
-                encoding="utf-8", errors="replace"
-            ).splitlines()
+            if path.exists() and path.stat().st_size >= 1000:
+                lines = path.read_text(
+                    encoding="utf-8", errors="replace"
+                ).splitlines()
+            else:
+                lines = list(template_lines)
         except OSError:
-            lines = []
+            lines = list(template_lines)
 
         for key, value in updates.items():
             pattern = re.compile(rf"^\s*{re.escape(key)}\s*=")
@@ -249,19 +294,26 @@ class ServerManager:
                     if not replaced:
                         new_lines.append(f"{key}={value}")
                         replaced = True
-                    # Drop duplicate keys; duplicates can confuse the game.
                     continue
                 new_lines.append(line)
             lines = new_lines
             if not replaced:
                 lines.append(f"{key}={value}")
 
-        self.config_dir.mkdir(parents=True, exist_ok=True)
-        if self.config.exists():
-            shutil.copyfile(
-                self.config, self.config_dir / "TripwireServer.ini.bak"
-            )
-        self.config.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path == self.config:
+            shutil.copyfile(path, self.config_dir / "TripwireServer.ini.bak")
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def write_config(self, updates):
+        self.seed_config()
+        template_lines = self._config_template_lines()
+        for target in self.config_targets():
+            # Only sync into the server install once it exists; the live
+            # external config is always written.
+            if target != self.config and not self.server_dir.exists():
+                continue
+            self._write_config_file(target, updates, template_lines)
 
     def apply_settings(self, settings=None):
         settings = self.save_settings(settings or self.load_settings())
@@ -585,7 +637,13 @@ class ServerManager:
             raise RuntimeError("Server is not installed. Press Install / update first.")
         self.ensure_dirs()
         self.seed_config()
-        self.apply_settings()
+        settings = self.apply_settings()
+        report(
+            "Config synced: "
+            f"name={settings['server_name']!r}, mode={settings['mode']}, "
+            f"region={settings['region']}, bots={settings['bots']}"
+        )
+        report(f"Config file: {self.config}")
         if self.log_file.exists():
             shutil.copyfile(self.log_file, self.old_log_file)
         log_handle = open(self.log_file, "ab")
@@ -597,7 +655,7 @@ class ServerManager:
                     f"-TripwireServerConfig={self.config}",
                     "-log",
                 ],
-                cwd=str(binary.parent),
+                cwd=str(self.server_dir),
                 stdin=subprocess.PIPE,
                 stdout=log_handle,
                 stderr=subprocess.STDOUT,

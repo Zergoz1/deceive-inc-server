@@ -48,6 +48,12 @@ The app, SteamCMD and the Windows dedicated server then run through the
 compatibility layer. Server data is created next to the executable (or
 inside the Wine/Proton prefix location Steam uses for it).
 
+The Windows server opens its official configuration/status popup.
+Settings from this app are synced into the external config, the packaged
+`DeceiveInc/TripwireServer.ini`, and the Saved WindowsServer/Windows
+config locations, because the popup can otherwise show defaults such as
+"Player Server" and Trio. Start reports the name/mode/region it wrote.
+
 Install/update health-checks SteamCMD every time, waits for its
 self-update child process to finish, installs Microsoft Visual C++
 Redistributable (x86) into the prefix if SteamCMD reports a missing
