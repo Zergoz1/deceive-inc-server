@@ -332,7 +332,9 @@ class App(tk.Tk):
                 row = tk.Frame(self.peers, bg=CARD); row.pack(fill="x", pady=2)
                 tk.Label(row, text=f" {p}", bg=CARD, fg=TXT,
                          font=F(11)).pack(side="left")
-                ip = p.split(":")[0]
+                import re as _re
+                _m = _re.search(r"([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)", p)
+                ip = _m.group(1) if _m else p.split(":")[0]
                 tk.Button(row, text="Kick", bg="#c81e3a", fg="#fff",
                           relief="flat", font=F(9, True),
                           command=lambda ip=ip: self.kick(ip)).pack(side="right")
