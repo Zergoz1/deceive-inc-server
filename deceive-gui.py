@@ -100,8 +100,9 @@ def peers(game_port):
         for line in r.stdout.splitlines():
             if f":{game_port} " in line or f":{game_port}\t" in line:
                 parts = line.split()
-                if len(parts) >= 6 and parts[5] not in ("*:*", "0.0.0.0:*", "[::]:*"):
-                    out.append(parts[5])
+                # ss -uan: State Recv-Q Send-Q Local Peer [Process]
+                if len(parts) >= 5 and parts[4] not in ("*:*", "0.0.0.0:*", "[::]:*"):
+                    out.append(parts[4])
     except Exception:
         pass
     return sorted(set(out))
