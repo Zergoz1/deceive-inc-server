@@ -45,9 +45,14 @@ def write_settings(s):
 def server_pid():
     try:
         pid = int(PIDFILE.read_text().strip())
+        if os.environ.get("FLATPAK_ID"):
+            # Host PID namespace differs inside sandbox; ask the host
+            r = subprocess.run(["flatpak-spawn", "--host", "kill", "-0",
+                                str(pid)], capture_output=True, timeout=5)
+            return pid if r.returncode == 0 else None
         os.kill(pid, 0)
         return pid
-    except (OSError, ValueError):
+    except Exception:
         return None
 
 def is_installed():

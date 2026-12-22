@@ -220,7 +220,7 @@ class App(tk.Tk):
                          daemon=True).start()
         for w in (getattr(self, "job", None), getattr(self, "log", None)):
             if w is not None:
-                w.delete("1.0", "end")
+                w.delete("1.0", "end"); w._last_text = ""
 
     def animate_banner(self):
         try:
@@ -290,6 +290,20 @@ class App(tk.Tk):
         self.refresh()
         self.after(2000, self.tick)
 
+    def _set_text(self, widget, text):
+        # Only rewrite when changed; preserve scroll unless at bottom
+        if getattr(widget, "_last_text", None) == text:
+            return
+        at_bottom = widget.yview()[1] >= 0.99
+        pos = widget.yview()[0]
+        widget.delete("1.0", "end")
+        widget.insert("end", text)
+        widget._last_text = text
+        if at_bottom:
+            widget.see("end")
+        else:
+            widget.yview_moveto(pos)
+
     def refresh(self):
         s = api("/api/status")
         if not s:
@@ -332,13 +346,12 @@ class App(tk.Tk):
         else:
             tk.Label(self.peers, text="nobody connected", bg=CARD, fg=MUT).pack(anchor="w")
         jobs = s.get("jobs", {})
-        self.job.delete("1.0", "end")
-        for k, v in jobs.items():
-            self.job.insert("end", f"[{k} {'running' if v['running'] else 'done'}]\n")
-            self.job.insert("end", "\n".join(v["output"][-12:]) + "\n")
-        self.log.delete("1.0", "end")
-        self.log.insert("end", "\n".join(s["log_tail"]))
-        self.log.see("end")
+        job_text = "".join(
+            f"[{k} {'running' if v['running'] else 'done'}]\n"
+            + "\n".join(v["output"][-60:]) + "\n"
+            for k, v in jobs.items())
+        self._set_text(self.job, job_text)
+        self._set_text(self.log, "\n".join(s["log_tail"]))
         if first:
             self.name_e.delete(0, "end"); self.name_e.insert(0, st["SERVER_NAME"])
             self.pw_e.delete(0, "end"); self.pw_e.insert(0, st["SERVER_PASSWORD"])
