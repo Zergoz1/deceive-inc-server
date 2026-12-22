@@ -33,9 +33,10 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 
-WINDOWS_BUILD = "Windows + Wine/Proton rewrite"
+WINDOWS_BUILD = "Windows + Wine/Proton rewrite - install retry fix"
 CREATE_NO_WINDOW = 0x08000000
 CREATE_NEW_PROCESS_GROUP = 0x00000200
+CREATE_NEW_CONSOLE = 0x00000010
 STEAMCMD_URL = "https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip"
 GAME_PORT = 7777
 QUERY_PORT = 7778
@@ -123,6 +124,7 @@ class ServerManager:
         self.old_log_file = self.data / "server.log.old"
         self.pid_file = self.data / "server.pid"
         self.blocked_file = self.data / "blocked-ips.txt"
+        self.install_log = self.data / "install.log"
         self.proc = None
         self.job_proc = None
         self.started_at = None
@@ -333,33 +335,21 @@ class ServerManager:
         return self.running_pid() is not None
 
     def _creation_flags(self):
+        # SteamCMD is a console program that relaunches itself while
+        # self-updating. Under Wine/Proton, CREATE_NO_WINDOW can leave it
+        # without a usable console and produce only a bare exit code.
+        if is_wine():
+            return CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP
         return CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
 
-    def install(self, report):
-        require_windows_or_wine()
-        with self._lock:
-            self.ensure_dirs()
-            if not self.steamcmd.exists():
-                report("Downloading SteamCMD for Windows...")
-                archive = self.data / "steamcmd.zip"
-                urllib.request.urlretrieve(STEAMCMD_URL, archive)
-                self._extract_zip_safely(archive, self.steamcmd_dir)
-                archive.unlink(missing_ok=True)
-            if not self.steamcmd.exists():
-                raise RuntimeError("SteamCMD download did not produce steamcmd.exe")
-
-            report("Installing/updating the Windows dedicated server (app 5007710)...")
-            command = [
-                str(self.steamcmd),
-                "+force_install_dir",
-                str(self.server_dir),
-                "+login",
-                "anonymous",
-                "+app_update",
-                "5007710",
-                "validate",
-                "+quit",
-            ]
+    def _run_steamcmd(self, command, report, label, echo=True):
+        """Run SteamCMD, stream useful output and keep a full install log."""
+        self.ensure_dirs()
+        lines = []
+        with open(self.install_log, "a", encoding="utf-8", errors="replace") as log:
+            log.write(f"\n=== {label} ===\n")
+            log.write(" ".join(str(part) for part in command) + "\n")
+            log.flush()
             self.job_proc = subprocess.Popen(
                 command,
                 cwd=str(self.steamcmd_dir),
@@ -372,21 +362,119 @@ class ServerManager:
             )
             try:
                 if self.job_proc.stdout:
-                    for line in self.job_proc.stdout:
-                        report(line.rstrip())
+                    for raw_line in self.job_proc.stdout:
+                        line = re.sub(r"\x1b\[[0-9;]*m", "", raw_line).rstrip()
+                        lines.append(line)
+                        log.write(line + "\n")
+                        log.flush()
+                        if echo and line.strip():
+                            report(line)
                 return_code = self.job_proc.wait()
             finally:
                 self.job_proc = None
-            if return_code != 0:
-                raise RuntimeError(f"SteamCMD failed with exit code {return_code}")
-            if not self.find_binary():
-                raise RuntimeError(
-                    "SteamCMD finished but the Windows server executable was not found"
+            log.write(f"=== exit code {return_code} ===\n")
+        return return_code, "\n".join(lines)
+
+    def install(self, report):
+        require_windows_or_wine()
+        with self._lock:
+            self.ensure_dirs()
+            downloaded_steamcmd = False
+            if not self.steamcmd.exists():
+                report("Downloading SteamCMD for Windows...")
+                archive = self.data / "steamcmd.zip"
+                urllib.request.urlretrieve(STEAMCMD_URL, archive)
+                self._extract_zip_safely(archive, self.steamcmd_dir)
+                archive.unlink(missing_ok=True)
+                downloaded_steamcmd = True
+            if not self.steamcmd.exists():
+                raise RuntimeError("SteamCMD download did not produce steamcmd.exe")
+
+            # A fresh SteamCMD updates/relaunches itself first and commonly
+            # exits 7 (sometimes 8) even when it worked. Bootstrap it before
+            # judging the real install by an exit code.
+            if downloaded_steamcmd:
+                report("Bootstrapping SteamCMD (first run self-updates)...")
+                for attempt in range(1, 4):
+                    return_code, _output = self._run_steamcmd(
+                        [str(self.steamcmd), "+quit"],
+                        report,
+                        f"SteamCMD bootstrap {attempt}",
+                    )
+                    report(f"SteamCMD bootstrap {attempt} exit code {return_code}.")
+                    if return_code == 0:
+                        break
+
+            # Fetch the app record in a signed-in session first. On a fresh
+            # SteamCMD, skipping this can make the first app_update fail
+            # with "Missing configuration" before downloading anything.
+            report("Fetching dedicated-server information from Steam...")
+            preflight_code, _preflight_output = self._run_steamcmd(
+                [
+                    str(self.steamcmd),
+                    "+login",
+                    "anonymous",
+                    "+app_info_update",
+                    "1",
+                    "+app_info_print",
+                    "5007710",
+                    "+quit",
+                ],
+                report,
+                "SteamCMD app-info preflight",
+                echo=False,
+            )
+            report(f"Steam app-info check exit code {preflight_code}; continuing to install.")
+
+            command = [
+                str(self.steamcmd),
+                "+force_install_dir",
+                str(self.server_dir),
+                "+login",
+                "anonymous",
+                "+app_update",
+                "5007710",
+                "validate",
+                "+quit",
+            ]
+            last_code = None
+            last_output = ""
+            for attempt in range(1, 4):
+                report(
+                    "Installing/updating the Windows dedicated server "
+                    f"(app 5007710, attempt {attempt}/3)..."
                 )
-            self.seed_config()
-            self.apply_settings()
-            report("Install complete. Press Start.")
-            return True
+                last_code, last_output = self._run_steamcmd(
+                    command, report, f"SteamCMD install attempt {attempt}"
+                )
+                binary = self.find_binary()
+                success_line = (
+                    "Success! App '5007710' fully installed." in last_output
+                    or "Success! App '5007710' already up to date." in last_output
+                )
+                # SteamCMD exit codes are unreliable on a fresh/self-updated
+                # install: 7 can accompany a successful install. The success
+                # line plus the actual server executable is the real check.
+                if binary and (success_line or last_code == 0):
+                    self.seed_config()
+                    self.apply_settings()
+                    report(
+                        f"Install complete (SteamCMD exit code {last_code}). Press Start."
+                    )
+                    return True
+                if attempt < 3:
+                    report(
+                        f"SteamCMD attempt {attempt} did not finish cleanly "
+                        f"(exit code {last_code}); retrying automatically..."
+                    )
+                    time.sleep(2)
+
+            tail = [line for line in last_output.splitlines() if line.strip()][-8:]
+            detail = " | ".join(tail) if tail else "SteamCMD produced no output"
+            raise RuntimeError(
+                f"SteamCMD failed after 3 attempts (last exit code {last_code}). "
+                f"{detail}. Full log: {self.install_log}"
+            )
 
     def _extract_zip_safely(self, archive, destination):
         destination = destination.resolve()
