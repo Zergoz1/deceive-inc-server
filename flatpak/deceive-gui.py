@@ -107,6 +107,29 @@ def peers(game_port):
         pass
     return sorted(set(out))
 
+def peers_from_log():
+    # UDP listening socket shows no peers in ss; parse join log instead.
+    peers = {}
+    try:
+        text = LOG.read_text(errors="replace")
+    except OSError:
+        return []
+    last_ip = None
+    for line in text.splitlines():
+        m = re.search(r"NotifyAcceptingConnection accepted from: ([0-9.]+):(\d+)", line)
+        if m:
+            last_ip = f"{m.group(1)}:{m.group(2)}"
+            peers.setdefault(last_ip, last_ip)
+            continue
+        m = re.search(r"Login request:.*?[?&]Name=([^ ?]+)", line)
+        if m and last_ip:
+            peers[last_ip] = f"{m.group(1)} ({last_ip})"
+            continue
+        m = re.search(r"(?:Close|Disconnect|RemoveClientConnection|ConnectionLost).*?([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+):(\d+)", line, re.I)
+        if m:
+            peers.pop(f"{m.group(1)}:{m.group(2)}", None)
+    return sorted(peers.values())
+
 def listening(game_port, query_port):
     out = []
     try:
@@ -355,7 +378,7 @@ class Handler(BaseHTTPRequestHandler):
                 "settings": s,
                 "stats": proc_stats(pid) if pid else {},
                 "log": log_info(),
-                "peers": peers(s["GAME_PORT"]),
+                "peers": sorted(set(peers(s["GAME_PORT"]) + peers_from_log())),
                 "listening": listening(s["GAME_PORT"], s["QUERY_PORT"]),
                 "lan": lan_ips(), "default_src": default_src(),
                 "log_tail": tail(LOG, 40),
