@@ -396,7 +396,19 @@ show_join_info() {
     say "on your router to this PC's LAN IP, then restart the server."
 }
 
+seed_contained_home() {
+    # Flatpak: HOME is inside app data. Seed EOS config from real home
+    # once so browser registration works; everything stays contained after.
+    if [ -n "${DECEIVE_REAL_HOME:-}" ] && [ "$DECEIVE_REAL_HOME" != "$HOME" ]; then
+        mkdir -p "$HOME/.config" "$HOME/.local/share" "$HOME/.cache" "$HOME/.steam/sdk64"
+        if [ -d "$DECEIVE_REAL_HOME/.config/Epic" ] && [ ! -d "$HOME/.config/Epic" ]; then
+            cp -r "$DECEIVE_REAL_HOME/.config/Epic" "$HOME/.config/Epic" 2>/dev/null || true
+        fi
+    fi
+}
+
 start_server() {
+    seed_contained_home
     if pid=$(server_pid); then
         warn "Server is already running (PID $pid)."
         show_join_info
