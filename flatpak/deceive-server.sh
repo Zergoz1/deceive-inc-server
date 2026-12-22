@@ -46,6 +46,21 @@ head2(){ printf '\n%s%s%s\n' "$C_HEAD" "$*" "$C_OFF"; }
 
 pause() { printf '\nPress Enter to go back to the menu...'; read -r _dummy; }
 
+# No TTY (GUI console): sudo password input gets mangled, so use the
+# graphical pkexec prompt instead. In a real terminal, normal sudo.
+sudo() {
+    if [ -t 0 ] && [ -t 1 ]; then
+        command sudo "$@"
+    elif command -v pkexec >/dev/null 2>&1; then
+        case "$1" in
+            -n) shift; pkexec "$@" ;;
+            *) pkexec "$@" ;;
+        esac
+    else
+        command sudo "$@"
+    fi
+}
+
 ensure_dirs() { mkdir -p "$STEAMCMD_DIR" "$SERVER_DIR" "$CONFIG_DIR"; }
 
 load_settings() {
