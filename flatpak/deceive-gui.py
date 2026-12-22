@@ -230,10 +230,7 @@ def script_cmd(*args):
     # Inside Flatpak the sandbox has no sudo/pacman/host tools, so run
     # the script on the host (manifest grants org.freedesktop.Flatpak).
     if os.environ.get("FLATPAK_ID"):
-        fake_home = HERE / "home"
-        fake_home.mkdir(parents=True, exist_ok=True)
         return ["flatpak-spawn", "--host", f"--directory={HERE}",
-                f"--env=HOME={fake_home}",
                 "sh", str(SCRIPT), *args]
     return ["sh", str(SCRIPT), *args]
 
@@ -446,9 +443,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": False, "error": "type yes"})
             _cmd = ["sh", "-c", f"printf '8\\nyes\\n\\n0\\n' | sh {SCRIPT}"]
             if os.environ.get("FLATPAK_ID"):
-                _fh = HERE / "home"; _fh.mkdir(parents=True, exist_ok=True)
-                _cmd = ["flatpak-spawn", "--host", f"--directory={HERE}",
-                        f"--env=HOME={_fh}"] + _cmd
+                _cmd = ["flatpak-spawn", "--host", f"--directory={HERE}"] + _cmd
             ok = run_job("uninstall", _cmd)
         else:
             return self.send_json({"ok": False, "error": "unknown action"}, 404)
