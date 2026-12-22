@@ -17,7 +17,6 @@ finish-args:
   # Server browser / panel / game traffic checks
   - --share=network
   # Server files live in ~/DeceiveIncServer (script + data + logs)
-  - --filesystem=home
   # Run host tools the panel needs (ss, ip, upnpc, steamcmd via script,
   # firewall helpers) through flatpak-spawn --host.
   # WARNING: this effectively escapes the sandbox. Flathub reviewers
