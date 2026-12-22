@@ -1,5 +1,7 @@
 # Windows version
 
+> **Disclaimer: This is an unofficial community tool. Things may not work correctly - do not expect everything to work. Known issues include kick/block/unblock and player-leave detection being unreliable. Use at your own risk.**
+
 ## Use the .exe (easiest)
 1. Download `DeceiveIncServer.exe`, put it in its own folder.
 2. Double-click it. Windows SmartScreen may warn (unsigned app):

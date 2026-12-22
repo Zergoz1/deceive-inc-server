@@ -1,5 +1,7 @@
 # Deceive Inc. Server — Setup & Control Panel
 
+> **Disclaimer: This is an unofficial community tool. Things may not work correctly - do not expect everything to work. Known issues include kick/block/unblock and player-leave detection being unreliable. Use at your own risk.**
+
 Host your own Deceive Inc. community server (Solo/Duo/Trio, bots on/off)
 that shows up in the in-game server browser. PS5/console players can join
 via crossplay. Built and tested on Arch Linux (KDE), December 2026.

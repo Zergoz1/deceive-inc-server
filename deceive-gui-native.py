@@ -126,6 +126,8 @@ class App(tk.Tk):
         self.subtitle = tk.Label(self, text="", bg=BG, fg=MUT,
                                  font=F(10))
         self.subtitle.pack(anchor="w", padx=18)
+        tk.Label(self, text="Disclaimer: unofficial tool - things may not work correctly, do not expect everything to work.",
+                 bg=BG, fg="#e0a030", font=F(8), wraplength=900, justify="left").pack(anchor="w", padx=18, pady=(2, 6))
 
         # Scrollable main area so save buttons/slider never get cut off
         _wrap = tk.Frame(self, bg=BG); _wrap.pack(fill="both", expand=True)
@@ -382,10 +384,22 @@ class App(tk.Tk):
 
     def close(self):
         # Kill backend so nothing runs in background after exit.
-        # Game server itself is a separate host process; stop it
-        # with the Stop button first if you want it down too.
+        # If the game server is up, ask whether to stop it too
+        # (Yes = stop everything, No = leave server running).
+        stop_server = False
+        st = api("/api/status")
+        if st and st.get("running"):
+            ans = messagebox.askyesnocancel(
+                "Server is running",
+                "The game server is still running.\n\n"
+                "Yes - stop the server and exit (nothing left running)\n"
+                "No - exit GUI only, leave the server up\n"
+                "Cancel - stay in the GUI")
+            if ans is None:
+                return
+            stop_server = bool(ans)
         try:
-            api("/api/shutdown", {})
+            api("/api/shutdown", {"stop_server": stop_server})
         except Exception:
             pass
         self.destroy()

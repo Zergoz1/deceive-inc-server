@@ -232,12 +232,14 @@ def run_job(name, cmd, stdin_data=None):
     with JOB_LOCK:
         if name in JOBS and JOBS[name]["running"]:
             return False
-        JOBS[name] = {"running": True, "output": [], "started": time.time()}
+        JOBS[name] = {"running": True, "output": [], "started": time.time(), "proc": None}
     def worker():
         try:
             p = subprocess.Popen(cmd, cwd=str(HERE), stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  text=True, bufsize=1)
+            with JOB_LOCK:
+                JOBS[name]["proc"] = p
             if stdin_data:
                 try:
                     p.stdin.write(stdin_data)
@@ -425,9 +427,30 @@ class Handler(BaseHTTPRequestHandler):
         s = read_settings()
 
         if action == "shutdown":
+            stop_server = bool(data.get("stop_server"))
             self.send_json({"ok": True})
-            threading.Thread(target=lambda: (time.sleep(0.3), os._exit(0)),
-                             daemon=True).start()
+            def _shutdown():
+                time.sleep(0.3)
+                # Kill any job still running (install/start/etc.) so
+                # nothing is left orphaned in the background.
+                with JOB_LOCK:
+                    procs = [j.get("proc") for j in JOBS.values()
+                             if j.get("running") and j.get("proc")]
+                for p in procs:
+                    try:
+                        p.terminate()
+                    except Exception:
+                        pass
+                if stop_server:
+                    try:
+                        subprocess.run(script_cmd("stop"), cwd=str(HERE),
+                                       timeout=30,
+                                       stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL)
+                    except Exception:
+                        pass
+                os._exit(0)
+            threading.Thread(target=_shutdown, daemon=True).start()
             return
         elif action == "clear_console":
             with JOB_LOCK:
@@ -674,6 +697,7 @@ input[type=range]{accent-color:var(--acc)}
   </div>
  </section>
 </div>
+<p class="sub" style="text-align:center;color:#e0a030;padding:12px">Disclaimer: unofficial tool - things may not work correctly, do not expect everything to work.</p>
 <div class="toast" id="toast"></div>
 
 <script>

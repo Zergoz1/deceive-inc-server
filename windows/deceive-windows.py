@@ -95,6 +95,8 @@ class App(tk.Tk):
         self.pill.pack(side="right")
         self.subtitle = tk.Label(self, text="", bg=BG, fg=MUT, font=F(10))
         self.subtitle.pack(anchor="w", padx=18)
+        tk.Label(self, text="Disclaimer: unofficial tool - things may not work correctly, do not expect everything to work.",
+                 bg=BG, fg="#e0a030", font=F(8), wraplength=900, justify="left").pack(anchor="w", padx=18, pady=(2, 6))
         main = tk.Frame(self, bg=BG); main.pack(fill="both", expand=True, padx=18, pady=12)
         left = tk.Frame(main, bg=BG); left.pack(side="left", fill="both", expand=True)
         right = tk.Frame(main, bg=BG); right.pack(side="right", fill="both", expand=True, padx=(14, 0))
