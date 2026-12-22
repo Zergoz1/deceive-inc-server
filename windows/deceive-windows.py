@@ -33,7 +33,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 
-WINDOWS_BUILD = "Windows + Wine/Proton rewrite - config sync fix"
+WINDOWS_BUILD = "Windows + Wine/Proton minimal launcher"
 CREATE_NO_WINDOW = 0x08000000
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 CREATE_NEW_CONSOLE = 0x00000010
@@ -598,9 +598,9 @@ class ServerManager:
                 # line plus the actual server executable is the real check.
                 if binary and (success_line or last_code == 0):
                     self.seed_config()
-                    self.apply_settings()
                     report(
-                        f"Install complete (SteamCMD exit code {last_code}). Press Start."
+                        f"Install complete (SteamCMD exit code {last_code}). Press Start, "
+                        "then use Open Config in the official server popup."
                     )
                     return True
                 if attempt < 3:
@@ -637,13 +637,7 @@ class ServerManager:
             raise RuntimeError("Server is not installed. Press Install / update first.")
         self.ensure_dirs()
         self.seed_config()
-        settings = self.apply_settings()
-        report(
-            "Config synced: "
-            f"name={settings['server_name']!r}, mode={settings['mode']}, "
-            f"region={settings['region']}, bots={settings['bots']}"
-        )
-        report(f"Config file: {self.config}")
+        report("Starting server. Use Open Config in the official popup for settings.")
         if self.log_file.exists():
             shutil.copyfile(self.log_file, self.old_log_file)
         log_handle = open(self.log_file, "ab")
@@ -666,7 +660,7 @@ class ServerManager:
         self.started_at = time.time()
         self.pid_file.write_text(str(self.proc.pid), encoding="utf-8")
         report(f"Started Windows server (PID {self.proc.pid}).")
-        report("Join from the in-game server browser, region EU.")
+        report("Official server popup should appear. Check EOS Connected and UPnP Mapped there.")
         return self.proc.pid
 
     def stop(self, report):
@@ -1157,8 +1151,7 @@ class ServerManager:
         return result.returncode == 0
 
     def fix_everything(self, report):
-        report("FIX EVERYTHING: settings, UPnP, Windows Firewall, then restart...")
-        self.apply_settings()
+        report("FIX EVERYTHING: UPnP, Windows Firewall, then restart...")
         self.upnp_forward(report)
         self.open_firewall_ports(report)
         if self.is_running():
@@ -1196,13 +1189,10 @@ class App(tk.Tk):
         self.manager = manager or ServerManager()
         self.messages = queue.Queue()
         self.busy = False
-        self._peer_signature = None
-        self._blocked_signature = None
-        self._log_signature = None
         self._after_ids = set()
         self.title("Deceive Inc. Server - Windows / Wine Control Panel")
-        self.geometry("1080x820")
-        self.minsize(860, 600)
+        self.geometry("760x640")
+        self.minsize(640, 520)
         self.configure(bg=BG)
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.build()
@@ -1262,12 +1252,11 @@ class App(tk.Tk):
         return widget
 
     def build(self):
-        settings = self.manager.load_settings()
         self.banner = tk.Canvas(self, height=74, bg="#0d1220", highlightthickness=0)
         self.banner.pack(fill="x")
         self.orbs = [
             {
-                "x": random.uniform(0, 980),
+                "x": random.uniform(0, 760),
                 "y": random.uniform(6, 68),
                 "r": random.uniform(2, 26),
                 "vx": random.uniform(-0.7, 0.7),
@@ -1288,7 +1277,7 @@ class App(tk.Tk):
             font=font(11, True), padx=14, pady=6,
         )
         self.pill.pack(side="right")
-        self.subtitle = tk.Label(self, text="", bg=BG, fg=MUT, font=font(10))
+        self.subtitle = tk.Label(self, text=WINDOWS_BUILD, bg=BG, fg=MUT, font=font(10))
         self.subtitle.pack(anchor="w", padx=18)
         tk.Label(
             self,
@@ -1296,118 +1285,36 @@ class App(tk.Tk):
                 "Disclaimer: unofficial tool - things may not work correctly, "
                 "do not expect everything to work."
             ),
-            bg=BG, fg="#e0a030", font=font(8), wraplength=950, justify="left",
+            bg=BG, fg="#e0a030", font=font(8), wraplength=700, justify="left",
         ).pack(anchor="w", padx=18, pady=(2, 6))
 
-        wrap = tk.Frame(self, bg=BG)
-        wrap.pack(fill="both", expand=True)
-        canvas = tk.Canvas(wrap, bg=BG, highlightthickness=0)
-        scrollbar = tk.Scrollbar(wrap, orient="vertical", command=canvas.yview)
-        canvas.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side="right", fill="y")
-        canvas.pack(side="left", fill="both", expand=True)
-        main = tk.Frame(canvas, bg=BG, padx=18, pady=12)
-        window = canvas.create_window((0, 0), window=main, anchor="nw")
-        main.bind(
-            "<Configure>",
-            lambda _event: canvas.configure(scrollregion=canvas.bbox("all")),
-        )
-        canvas.bind(
-            "<Configure>",
-            lambda event: canvas.itemconfig(window, width=event.width),
-        )
-        canvas.bind_all(
-            "<MouseWheel>",
-            lambda event: canvas.yview_scroll(int(-event.delta / 120), "units"),
-        )
-        left = tk.Frame(main, bg=BG)
-        left.pack(side="left", fill="both", expand=True)
-        right = tk.Frame(main, bg=BG)
-        right.pack(side="right", fill="both", expand=True, padx=(14, 0))
-
-        card = self.card(left, ">  SERVER CONTROL")
-        card.pack(fill="x", pady=(0, 12))
+        card = self.card(self, ">  SERVER CONTROL")
+        card.pack(fill="x", padx=18, pady=(6, 12))
         row = tk.Frame(card, bg=CARD)
         row.pack(anchor="w")
+        self.button(row, "v Install / update", lambda: self.run_job(self.manager.install), primary=True)
         self.button(row, "> Start", lambda: self.run_job(self.manager.start), primary=True)
         self.button(row, "# Stop", lambda: self.run_job(self.manager.stop))
-        self.button(row, "@ Restart", lambda: self.run_job(self.manager.restart))
-        self.button(row, "v Install / update", lambda: self.run_job(self.manager.install))
-        row = tk.Frame(card, bg=CARD)
-        row.pack(anchor="w")
         self.button(row, "! FIX EVERYTHING", lambda: self.run_job(self.manager.fix_everything), primary=True)
-        self.button(row, "UPnP forward", lambda: self.run_job(self.manager.upnp_forward))
-        self.button(row, "Firewall ports", lambda: self.run_job(self.manager.open_firewall_ports))
-        self.console = tk.Text(
-            card, height=8, bg="#080b11", fg="#a9c7a9", relief="flat",
-            font=("Consolas", 11), wrap="word",
-        )
-        self.console.pack(fill="x", pady=(10, 0))
-        row = tk.Frame(card, bg=CARD)
-        row.pack(anchor="w")
-        self.button(row, "Clear console", self.clear_console)
-        self.button(row, "Uninstall everything", self.uninstall, danger=True)
-
-        card = self.card(left, "  LIVE STATUS")
-        card.pack(fill="x", pady=(0, 12))
+        tk.Label(
+            card,
+            text=(
+                "After Start, use the official server popup for everything else: "
+                "Open Config for name, mode, password and all settings; "
+                "Open Log, Stop Server and Restart are there too."
+            ),
+            bg=CARD, fg=TXT, font=font(11), wraplength=680, justify="left",
+        ).pack(anchor="w", pady=(10, 0))
         self.live = tk.Label(
-            card, text="...", bg=CARD, fg=TXT, justify="left",
+            card, text="...", bg=CARD, fg=MUT, justify="left",
             font=font(11), anchor="w",
         )
-        self.live.pack(fill="x")
-
-        card = self.card(left, "  CONNECTED PEERS")
-        card.pack(fill="both", expand=True)
-        self.peers = tk.Frame(card, bg=CARD)
-        self.peers.pack(fill="x")
-        tk.Label(card, text="BLOCKED IPS", bg=CARD, fg=MUT,
-                 font=font(8, True)).pack(anchor="w", pady=(10, 2))
-        self.blocked = tk.Frame(card, bg=CARD)
-        self.blocked.pack(fill="x")
-
-        card = self.card(right, "  CONNECTION")
-        card.pack(fill="x", pady=(0, 12))
-        self.connection = tk.Label(
-            card, text="", bg=CARD, fg=TXT, justify="left",
-            font=font(11), anchor="w",
-        )
-        self.connection.pack(fill="x")
-
-        card = self.card(right, "  NAME & PASSWORD")
-        card.pack(fill="x", pady=(0, 12))
-        self.name_entry = self.entry(card, "SERVER NAME", settings["server_name"])
-        self.password_entry = self.entry(
-            card, "PASSWORD (EMPTY = UNLOCKED)", settings["password"]
-        )
-        row = tk.Frame(card, bg=CARD)
-        row.pack(anchor="w", pady=(10, 0))
-        self.button(row, "Save", lambda: self.save(False), primary=True)
-        self.button(row, "Save + restart", lambda: self.save(True))
-
-        card = self.card(right, "  GAME SETTINGS")
-        card.pack(fill="x", pady=(0, 12))
-        tk.Label(card, text="MODE", bg=CARD, fg=MUT, font=font(8, True)).pack(anchor="w")
-        self.mode = ttk.Combobox(card, values=["Solo", "Duo", "Trio"], state="readonly")
-        self.mode.set(settings["mode"])
-        self.mode.pack(fill="x", pady=(2, 6))
-        tk.Label(card, text="BOTS", bg=CARD, fg=MUT, font=font(8, True)).pack(anchor="w")
-        self.bots = ttk.Combobox(card, values=["off", "on"], state="readonly")
-        self.bots.set(settings["bots"])
-        self.bots.pack(fill="x", pady=(2, 6))
-        self.min_entry = self.entry(card, "MIN PLAYERS TO START", settings["min_players"])
-        self.max_entry = self.entry(card, "MAX PLAYERS", settings["max_players"])
-        row = tk.Frame(card, bg=CARD)
-        row.pack(anchor="w", pady=(10, 0))
-        self.button(row, "Save settings", lambda: self.save(False), primary=True)
-        self.button(row, "Save + restart", lambda: self.save(True))
-
-        card = self.card(right, "  SERVER LOG")
-        card.pack(fill="both", expand=True)
-        self.log = tk.Text(
-            card, bg="#080b11", fg="#a9c7a9", relief="flat",
+        self.live.pack(fill="x", pady=(10, 0))
+        self.console = tk.Text(
+            card, height=14, bg="#080b11", fg="#a9c7a9", relief="flat",
             font=("Consolas", 11), wrap="word",
         )
-        self.log.pack(fill="both", expand=True)
+        self.console.pack(fill="both", expand=True, pady=(10, 0))
 
     def animate_banner(self):
         try:
@@ -1489,53 +1396,6 @@ class App(tk.Tk):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def current_settings(self):
-        return {
-            "server_name": self.name_entry.get().strip() or "Deceive Inc. Server",
-            "password": self.password_entry.get().strip(),
-            "mode": self.mode.get(),
-            "bots": self.bots.get(),
-            "min_players": self.min_entry.get().strip() or "2",
-            "max_players": self.max_entry.get().strip() or "12",
-            "region": "eu",
-        }
-
-    def save(self, restart=False):
-        settings = self.manager.apply_settings(self.current_settings())
-        self.report(
-            "Settings saved"
-            + ("; server is unlocked (no password)." if not settings["password"] else ".")
-        )
-        if restart:
-            self.run_job(self.manager.restart)
-        self.refresh()
-
-    def clear_console(self):
-        self.console.delete("1.0", "end")
-
-    def uninstall(self):
-        if messagebox.askyesno(
-            "Uninstall everything?",
-            "Stop the server and delete all server files, config, Windows "
-            "Firewall rules and UPnP mappings? The executable itself stays.",
-        ):
-            self.run_job(self.manager.uninstall)
-
-    def kick(self, ip, label):
-        name = label.split(" (")[0] if " (" in label else ""
-        if messagebox.askyesno("Kick", f"Kick {label}? They can rejoin after 15 seconds."):
-            self.run_job(self.manager.kick_ip, ip, name)
-
-    def block(self, ip, label):
-        if messagebox.askyesno(
-            "Block",
-            f"Block {label} in Windows Firewall? They cannot rejoin until unblocked.",
-        ):
-            self.run_job(self.manager.block_ip, ip)
-
-    def unblock(self, ip):
-        self.run_job(self.manager.unblock_ip, ip)
-
     # ---------- refresh and exit ----------
 
     def _replace_rows(self, frame, values, empty_text, buttons):
@@ -1560,90 +1420,26 @@ class App(tk.Tk):
 
     def refresh(self):
         try:
-            settings = self.manager.load_settings()
             pid = self.manager.running_pid()
             installed = self.manager.is_installed()
-            info = self.manager.log_info()
             lan = self.manager.lan_ip() or "not found"
-            admin = self.manager.is_admin()
         except Exception as error:
             self.live.config(text=f"Status check failed: {error}")
             return
-
         self.pill.config(
             text=f"* RUNNING (PID {pid})" if pid else "* STOPPED",
             fg=OK if pid else BAD,
         )
-        self.subtitle.config(
-            text=(
-                f"{settings['server_name']} - {settings['mode']} - "
-                f"bots {settings['bots']} - "
-                f"{'unlocked' if not settings['password'] else 'password set'} - "
-                f"region EU - {WINDOWS_BUILD}"
-            )
-        )
+        self.subtitle.config(text=WINDOWS_BUILD)
+        runtime = "Wine/Proton" if is_wine() else "Windows"
         self.live.config(
             text=(
-                f"State: {'running, PID ' + str(pid) if pid else 'stopped'}\n"
-                f"Installed: {'yes' if installed else 'no - press Install / update'}\n"
-                f"Map: {info['map'] or '-'}\n"
-                f"Match state: {info['state'] or '-'}\n"
-                f"Mode: {info['faction'] or settings['mode']}\n"
-                f"Bots: {info['botfill'] or settings['bots']}\n"
-                f"Connections accepted: {info['joins']}"
+                f"Installed: {'yes' if installed else 'no - press Install / update'}  |  "
+                f"Runtime: {runtime}  |  LAN IP: {lan}\n"
+                f"Ports: UDP {GAME_PORT} (game) + {QUERY_PORT} (browser). "
+                "9999 ping or not showing? Press FIX EVERYTHING and check the official popup."
             )
         )
-        vpn_warning = ""
-        if lan.startswith("100."):
-            vpn_warning = "\nWarning: this looks like a VPN address; turn VPN off."
-        self.connection.config(
-            text=(
-                f"LAN IP: {lan}\n"
-                f"Ports: UDP {GAME_PORT} (game) + {QUERY_PORT} (browser)\n"
-                + (
-                    "Runtime: Wine/Proton - host firewall is managed outside the app\n"
-                    if is_wine()
-                    else f"Administrator: {'yes' if admin else 'no - firewall actions may prompt'}\n"
-                )
-                + "Join: server browser, region EU\n"
-                "9999 ping? VPN off, UPnP forward, firewall ports."
-                f"{vpn_warning}"
-            )
-        )
-
-        peers = self.manager.peers_from_log()
-        peer_signature = tuple(peers)
-        if peer_signature != self._peer_signature:
-            self._peer_signature = peer_signature
-            self._replace_rows(
-                self.peers,
-                peers,
-                "nobody connected",
-                [
-                    ("Block", "#7a1f2b", self.block),
-                    ("Kick", "#c81e3a", self.kick),
-                ],
-            )
-        blocked = self.manager.blocked_ips()
-        blocked_signature = tuple(blocked)
-        if blocked_signature != self._blocked_signature:
-            self._blocked_signature = blocked_signature
-            self._replace_rows(
-                self.blocked,
-                blocked,
-                "nobody blocked",
-                [("Unblock", "#1f7a3a", lambda ip, _value: self.unblock(ip))],
-            )
-
-        log_lines = self.manager.log_tail(60)
-        log_signature = tuple(log_lines)
-        if log_signature != self._log_signature:
-            self._log_signature = log_signature
-            at_bottom = self.log.yview()[1] >= 0.999
-            self.log.delete("1.0", "end")
-            self.log.insert("end", "\n".join(log_lines))
-            if at_bottom:
-                self.log.see("end")
 
     def tick(self):
         self.refresh()

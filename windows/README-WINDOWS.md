@@ -1,12 +1,10 @@
 # Windows version
 
-> **Disclaimer: This is an unofficial community tool. Things may not work correctly - do not expect everything to work. Known issues include kick/block/unblock and player-leave detection being unreliable. Use at your own risk.**
+> **Disclaimer: This is an unofficial community tool. Things may not work correctly - do not expect everything to work. Use at your own risk.**
 
-This is a complete Windows rewrite that also runs on Linux through Wine
-or Proton. It uses the Windows dedicated server, SteamCMD for Windows,
-Windows Firewall on real Windows, native UPnP and Windows process
-controls. Under Wine/Proton it detects the compatibility layer and
-avoids host tools that are not available there.
+This is a minimal Windows launcher that also runs on Linux through Wine
+or Proton. It only installs/updates, starts, stops and fixes networking.
+The official Deceive server popup handles configuration and status.
 
 ## Use the .exe (easiest)
 
@@ -15,25 +13,34 @@ avoids host tools that are not available there.
    unsigned: **More info -> Run anyway**.
 3. Press **Install / update**. This downloads SteamCMD and the Windows
    dedicated server (about 1 GB, no Steam account needed).
-4. Set the server name and password. Empty password means unlocked.
-5. Press **Save**, then **Start**.
-6. Join from PS5 or PC through the in-game server browser, region EU.
+4. Press **Start**. The official Deceive server popup appears.
+5. In that popup, press **Open Config** and set the server name, mode,
+   password and every other setting there. Save, then use the popup's
+   **Restart** button so the settings take effect.
+6. Check the popup shows **EOS: Connected** and **UPnP: Mapped
+   (UDP 7777 + 7778)**, then join from PS5 or PC through the in-game
+   server browser.
 
-If friends cannot join or see 9999 ping:
+The launcher has only four buttons:
 
-- Turn VPN off.
-- Press **FIX EVERYTHING**, or use **UPnP forward** and
-  **Firewall ports** separately.
+- **Install / update**
+- **Start**
+- **Stop**
+- **FIX EVERYTHING** - UPnP forward, Windows Firewall ports, then
+  restart/start the server.
+
+If friends cannot join, the server does not show, or ping is 9999:
+
+- Turn VPN/Tailscale exit node off.
+- Press **FIX EVERYTHING**.
 - Approve the Windows Administrator prompt if Windows Firewall asks.
-- If UPnP fails, forward UDP 7777 and 7778 on the router to the
-  Windows PC's LAN IP shown in the app.
+- If UPnP fails, forward UDP 7777 and 7778 on the router to the host
+  PC's LAN IP shown in the launcher.
+- In the official popup, confirm the name/mode/region in **Open Config**
+  and that EOS is Connected.
 
-Connected peers have separate **Kick** and **Block** buttons. Blocked
-addresses appear in the **Blocked IPs** section with **Unblock**.
-Closing the app while the server is running asks whether to stop the
-server too or leave it running. **Uninstall everything** stops the
-server and removes its files, Windows Firewall rules and UPnP mappings;
-the executable itself stays.
+Closing the launcher while the server is running asks whether to stop
+the server too or leave it running.
 
 ## Linux through Wine or Proton
 
@@ -48,12 +55,6 @@ The app, SteamCMD and the Windows dedicated server then run through the
 compatibility layer. Server data is created next to the executable (or
 inside the Wine/Proton prefix location Steam uses for it).
 
-The Windows server opens its official configuration/status popup.
-Settings from this app are synced into the external config, the packaged
-`DeceiveInc/TripwireServer.ini`, and the Saved WindowsServer/Windows
-config locations, because the popup can otherwise show defaults such as
-"Player Server" and Trio. Start reports the name/mode/region it wrote.
-
 Install/update health-checks SteamCMD every time, waits for its
 self-update child process to finish, installs Microsoft Visual C++
 Redistributable (x86) into the prefix if SteamCMD reports a missing
@@ -64,9 +65,7 @@ install output is kept in `deceive-server-data/install.log`.
 
 UPnP is implemented directly and does not need PowerShell. Wine/Proton
 cannot manage the Linux host firewall from inside the app, so open UDP
-7777 and 7778 on the host/router yourself if needed. Kick still sends
-the console command, but the temporary firewall drop and enforced Block
-rules need the host firewall to be managed outside the app.
+7777 and 7778 on the host/router yourself if needed.
 
 Slow laptop note: the server needs roughly 2-4 GB RAM. 8 GB or more is
 comfortable for two players; 4 GB or a slow Celeron may lag.
